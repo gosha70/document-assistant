@@ -1,0 +1,33 @@
+# Settings for the advisory DeepSeek pull-request review
+# (.github/scripts/deepseek_review.py, run by .github/workflows/deepseek-review.yml).
+# Not read by the application.
+
+api_url: "https://api.deepseek.com/v1/chat/completions"
+# The DEEPSEEK_MODEL env var overrides this. deepseek-flash is the cheaper alternative.
+model: "deepseek-v4-pro"
+temperature: 0.1
+max_tokens: 8192
+# Sent as-is. Without it a reasoning model can spend the whole budget on hidden
+# reasoning and return empty content.
+thinking:
+  type: "disabled"
+
+# Diffs longer than this are truncated, and the comment says so.
+max_diff_chars: 120000
+request_timeout_sec: 600
+github_timeout_sec: 60
+# How much of a failed HTTP response body to log.
+error_preview_chars: 400
+
+# Only comments by this account are treated as the sticky review comment.
+bot_login: "github-actions[bot]"
+
+# Generated or vendored files: reviewing them burns tokens and produces noise.
+excluded_paths:
+  - "poetry.lock"
+  - "package-lock.json"
+  - "*.ipynb"
+  - "tests/fixtures/**"
+  - "*.svg"
+  - "*.png"
+  - "*.bin"
