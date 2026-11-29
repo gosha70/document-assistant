@@ -15,9 +15,9 @@ jobs:
       - name: Install dependencies
         run: poetry install --no-interaction
       - name: Lint
-        run: poetry run ruff check src/ tests/
+        run: poetry run ruff check src/ tests/ .github/scripts/
       - name: Security scan (bandit)
-        run: poetry run bandit -r src/ -c pyproject.toml -q
+        run: poetry run bandit -r src/ .github/scripts/ -c pyproject.toml -q
       - name: Dependency audit (pip-audit)
         run: |
           pip install pip-audit --quiet

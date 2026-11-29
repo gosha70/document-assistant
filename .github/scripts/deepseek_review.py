@@ -36,7 +36,7 @@ import json
 import logging
 import os
 import re
-import subprocess
+import subprocess  # nosec B404
 import sys
 import time
 import urllib.error
@@ -129,7 +129,8 @@ def advisory_failure(what: str, exc: BaseException) -> int:
 
 
 def run(cmd: list[str]) -> str:
-    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    # argv list, no shell; the only caller passes `git diff` with SHAs and config pathspecs.
+    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout  # nosec B603
 
 
 def collect_diff(base: str, head: str, settings: dict[str, Any]) -> tuple[str, bool]:
@@ -170,7 +171,8 @@ def ask_deepseek(
     outcome = "error"
     usage: dict[str, Any] = {}
     try:
-        with urllib.request.urlopen(request, timeout=settings["request_timeout_sec"]) as response:
+        # The URL is the https api_url from config/deepseek_review.yaml.
+        with urllib.request.urlopen(request, timeout=settings["request_timeout_sec"]) as response:  # nosec B310
             body = json.load(response)
         if not isinstance(body, dict):
             raise RuntimeError(f"unexpected response type {type(body).__name__}")
@@ -210,7 +212,8 @@ def github(
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    # Callers build https://api.github.com URLs; next_page() refuses any other.
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
         return json.load(response), response.headers.get("Link")
 
 
