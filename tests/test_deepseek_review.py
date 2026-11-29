@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import urllib.error
 from email.message import Message
@@ -212,31 +213,50 @@ def test_review_is_sanitized_before_posting(env, net, no_comments):
     assert "@org/team" not in posted
 
 
+Z = dr.ZERO_WIDTH_SPACE
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("cc @octocat", f"cc @{dr.ZERO_WIDTH_SPACE}octocat"),
-        ("@octocat first", f"@{dr.ZERO_WIDTH_SPACE}octocat first"),
-        ("mail user@example.com", "mail user@example.com"),
-        ("use `@pytest.fixture` here", "use `@pytest.fixture` here"),
-        ("```python\n@pytest.fixture\ndef x(): a < b\n```", "```python\n@pytest.fixture\ndef x(): a < b\n```"),
-        ("entity &#64;octocat", "entity &amp;#64;octocat"),
-        ("<!-- deepseek-<!-- deepseek-review -->review -->", "&lt;!-- deepseek-&lt;!-- deepseek-review -->review -->"),
-        ("trailing <!-- hides the footer", "trailing &lt;!-- hides the footer"),
-        ("<details>open", "&lt;details>open"),
-        ("\\`@octocat\\`", f"\\`@{dr.ZERO_WIDTH_SPACE}octocat\\`"),  # escaped backticks are not code
-        # A span closes only on a backtick run of the same length.
-        ("cc `@octocat`` x", f"cc `@{dr.ZERO_WIDTH_SPACE}octocat`` x"),
-        ("`<!--`` hidden", "`&lt;!--`` hidden"),
-        ("``code ` inside`` <b>", "``code ` inside`` &lt;b>"),
-        ("inline ```@a``` span", "inline ```@a``` span"),
-        ("~~~\na < b\n~~~", "~~~\na < b\n~~~"),  # tilde fences are code
-        ("````\n```\n@x\n````", "````\n```\n@x\n````"),  # a shorter run does not close the fence
-        ("```\n@octocat never closed", f"```\n@{dr.ZERO_WIDTH_SPACE}octocat never closed"),  # unmatched: escaped
+        ("cc @octocat and @org/team", f"cc @{Z}octocat and @{Z}org/team"),
+        ("mail user@example.com", f"mail user@{Z}example.com"),
+        ("a < b && c", f"a <{Z} b &{Z}&{Z} c"),
+        ("entity &#64;octocat", f"entity &{Z}#64;octocat"),
+        ("<!-- deepseek-review -->", f"<{Z}!-- deepseek-review -->"),
+        ("an @ alone and @-dash", "an @ alone and @-dash"),
+        ("no specials: `path.py:12` **bold**", "no specials: `path.py:12` **bold**"),
     ],
 )
 def test_sanitize(raw, expected):
     assert dr.sanitize(raw) == expected
+
+
+# Every bypass found in review: whatever GitHub decides is code or text, none of
+# these may keep an HTML opener, a character reference or a mention.
+ATTACKS = [
+    "Ping @octocat <!-- hide",
+    "cc `@octocat`` x\n\n`<!--`` hidden",
+    "PASS\n```x`\n@octocat\n<!--\n```",
+    "```\na\n```~\n@octocat\n```\n\n<!--",
+    "~~~\na\n~~~`\n@octocat\n~~~\n\n<!--",
+    "- note\n\n  ```\n  code\n@octocat\n<!--\n  ```\n",
+    "`a\nb` @octocat `x`\n\n<!--",
+    "\\`@octocat\\`",
+    "ping &#64;octocat &commat;octocat",
+    "<details><summary>x</summary>",
+    "<!-- deepseek-<!-- deepseek-review -->review -->",
+]
+
+
+@pytest.mark.parametrize("raw", ATTACKS)
+def test_sanitize_neutralizes_every_attack(raw):
+    out = dr.sanitize(raw)
+    assert dr.MARKER not in out
+    assert not re.search(r"<[A-Za-z!/?]", out)  # no HTML tag, comment or declaration can open
+    assert not re.search(r"&[A-Za-z#]", out)  # no character reference can decode
+    assert not re.search(r"@[A-Za-z0-9]", out)  # no mention can link
+    assert out.replace(Z, "") == raw  # nothing but invisible characters was added
 
 
 def test_permanent_client_error_posts_notice(env, net, no_comments, caplog):

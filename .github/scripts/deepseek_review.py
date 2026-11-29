@@ -12,7 +12,7 @@ cannot run, the sticky comment is replaced with a "could not run" notice, so a
 review of an older commit never looks current and misconfiguration is visible.
 
 The diff is untrusted input. It is sent as data to be reviewed. Before the reply
-is posted, HTML outside code is escaped and @-mentions are neutralised.
+is posted, HTML, character references and @-mentions are neutralised.
 Nothing in the reply is executed, and no PR state is changed beyond that one
 comment.
 
@@ -75,22 +75,18 @@ UNUSABLE_REPLY_HINT = (
     "and max_tokens in config/deepseek_review.yaml; the workflow log has details."
 )
 
-# GitHub notifies "@name" / "@org/team" after a non-word character outside code;
-# a zero-width space after "@" stops that.
-MENTION_RE = re.compile(r"(?<!\w)@(?=[A-Za-z0-9])")
-# Code GitHub renders literally, following CommonMark closely enough to never call
-# plain text "code": a fenced block opens at the start of a line with 3+ backticks or
-# tildes and closes on a line with at least as many of the same character; an inline
-# span closes only on a backtick run of exactly the opening length, on the same line.
-# An opening run escaped with "\" is not code. Anything unmatched is treated as text,
-# which is the safe direction (it gets escaped).
-CODE_RE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[`~]*[ \t]*$"
-    r"|(?<![\\`])(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`)",
-    re.DOTALL | re.MULTILINE,
-)
+# Characters that make untrusted text active on GitHub: "<" can open HTML (an
+# unclosed "<!--" hides the rest of the comment, "<!-- deepseek-review -->" spoofs
+# the marker), "&" can open a character reference such as "&#64;", and "@name" /
+# "@org/team" notifies people. A zero-width space right after each one disables it
+# in every context: CommonMark opens HTML only when "<" is followed by a letter,
+# "!", "/" or "?", decodes "&" only when a name or "#" follows, and links a mention
+# only when a name follows "@". Nothing structural changes (no backtick is added or
+# removed) and the text looks the same, so no attempt is made to tell code from
+# prose, which a regex cannot do the way GitHub's parser does.
+NEUTRALIZE_RE = re.compile(r"[<&]|@(?=[A-Za-z0-9])")
 BACKTICK_RUN_RE = re.compile(r"`+")
-ZERO_WIDTH_SPACE = "​"
+ZERO_WIDTH_SPACE = "\u200b"
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 # Failures that must never fail an advisory job: network and TLS errors
@@ -257,25 +253,8 @@ def upsert_comment(repo: str, pr: str, token: str, body: str, settings: dict[str
 
 
 def sanitize(text: str) -> str:
-    """Make untrusted model output safe to post.
-
-    Outside code, "&" and "<" are escaped, so the text cannot open HTML (no
-    spoofed marker, no unclosed comment hiding the footer) or smuggle a mention
-    through an entity such as "&#64;", and mentions get a zero-width space.
-    Code spans and blocks are left untouched: GitHub renders them literally.
-    """
-    out: list[str] = []
-    pos = 0
-    for match in CODE_RE.finditer(text):
-        out.extend((_escape_text(text[pos : match.start()]), match.group(0)))
-        pos = match.end()
-    out.append(_escape_text(text[pos:]))
-    return "".join(out)
-
-
-def _escape_text(text: str) -> str:
-    escaped = text.replace("&", "&amp;").replace("<", "&lt;")
-    return MENTION_RE.sub("@" + ZERO_WIDTH_SPACE, escaped)
+    """Make untrusted model output safe to post (see NEUTRALIZE_RE)."""
+    return NEUTRALIZE_RE.sub(lambda match: match.group(0) + ZERO_WIDTH_SPACE, text)
 
 
 def footer(model: str, extra: str) -> str:
