@@ -7,6 +7,10 @@ api_url: "https://api.deepseek.com/v1/chat/completions"
 model: "deepseek-v4-pro"
 temperature: 0.1
 max_tokens: 8192
+# Sent as-is. Without it a reasoning model can spend the whole budget on hidden
+# reasoning and return empty content.
+thinking:
+  type: "disabled"
 
 # Diffs longer than this are truncated, and the comment says so.
 max_diff_chars: 120000

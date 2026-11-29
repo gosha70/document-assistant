@@ -16,8 +16,10 @@ is posted, HTML outside code is escaped and @-mentions are neutralised.
 Nothing in the reply is executed, and no PR state is changed beyond that one
 comment.
 
-Settings live in config/deepseek_review.yaml and the system prompt in
+Settings live in config/deepseek_review.yaml and the prompts in
 prompts/deepseek_review.yaml. The only dependency beyond the stdlib is PyYAML.
+A broken config or prompt file fails the job on purpose: that is a bug in the
+repository, not a provider problem, and the PR that introduces it should go red.
 
 Environment:
   DEEPSEEK_API_KEY   required; the job skips when absent (e.g. fork PRs)
@@ -40,6 +42,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +58,11 @@ GITHUB_API = "https://api.github.com"
 GITHUB_PAGE_SIZE = 100  # the maximum GitHub allows for list endpoints
 COMMENT_TITLE = "## 🔍 DeepSeek review (advisory)"
 SHORT_SHA_LEN = 7
+MIN_FENCE_LEN = 3
+FINISH_REASON_LENGTH = "length"  # DeepSeek's finish_reason when max_tokens cut the reply off
 
 # 4xx statuses that mean "try again later", not "misconfigured".
-TRANSIENT_CLIENT_STATUSES = frozenset({408, 429})
+TRANSIENT_CLIENT_STATUSES = frozenset({HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS})
 
 # Shown in the "could not run" notice for permanent client errors.
 CLIENT_ERROR_HINT = (
@@ -65,12 +70,26 @@ CLIENT_ERROR_HINT = (
     "unknown model or invalid request (400/422). The workflow log has the response body."
 )
 TRANSIENT_ERROR_HINT = "This is usually temporary; the next push retries the review."
+UNUSABLE_REPLY_HINT = (
+    "DeepSeek answered, but the reply could not be used. If this repeats, check the model "
+    "and max_tokens in config/deepseek_review.yaml; the workflow log has details."
+)
 
 # GitHub notifies "@name" / "@org/team" after a non-word character outside code;
 # a zero-width space after "@" stops that.
 MENTION_RE = re.compile(r"(?<!\w)@(?=[A-Za-z0-9])")
-# Fenced blocks and inline code spans (an opening backtick escaped with "\" is not code).
-CODE_RE = re.compile(r"(?<!\\)(```.*?```|`[^`\n]*`)", re.DOTALL)
+# Code GitHub renders literally, following CommonMark closely enough to never call
+# plain text "code": a fenced block opens at the start of a line with 3+ backticks or
+# tildes and closes on a line with at least as many of the same character; an inline
+# span closes only on a backtick run of exactly the opening length, on the same line.
+# An opening run escaped with "\" is not code. Anything unmatched is treated as text,
+# which is the safe direction (it gets escaped).
+CODE_RE = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[`~]*[ \t]*$"
+    r"|(?<![\\`])(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`)",
+    re.DOTALL | re.MULTILINE,
+)
+BACKTICK_RUN_RE = re.compile(r"`+")
 ZERO_WIDTH_SPACE = "​"
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
@@ -129,19 +148,22 @@ def collect_diff(base: str, head: str, settings: dict[str, Any]) -> tuple[str, b
 
 def ask_deepseek(
     diff: str, truncated: bool, model: str, api_key: str, prompts: dict[str, str], settings: dict[str, Any]
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], bool]:
+    """Return (review, usage, cut_off); cut_off is True when max_tokens ended the reply."""
     note = prompts["truncated_note"] if truncated else ""
+    # A fence longer than any backtick run in the diff, so the diff cannot close it.
+    longest = max((len(run) for run in BACKTICK_RUN_RE.findall(diff)), default=0)
+    fence = "`" * max(MIN_FENCE_LEN, longest + 1)
+    user_message = prompts["user_template"].format(diff=diff, truncated_note=note, fence=fence)
     payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": prompts["system_prompt"]},
-            {"role": "user", "content": prompts["user_template"].format(diff=diff, truncated_note=note)},
+            {"role": "user", "content": user_message},
         ],
         "temperature": settings["temperature"],
         "max_tokens": settings["max_tokens"],
-        # Without this a reasoning model can spend the whole budget on hidden
-        # reasoning and return empty content.
-        "thinking": {"type": "disabled"},
+        "thinking": settings["thinking"],
     }
     request = urllib.request.Request(
         settings["api_url"],
@@ -175,7 +197,7 @@ def ask_deepseek(
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         raise RuntimeError("model returned empty content")
-    return content.strip(), usage
+    return content.strip(), usage, choices[0].get("finish_reason") == FINISH_REASON_LENGTH
 
 
 def github(
@@ -218,8 +240,8 @@ def list_comments(repo: str, pr: str, token: str, timeout: float) -> Iterator[di
         url = next_page(link)
 
 
-def upsert_comment(repo: str, pr: str, token: str, body: str, settings: dict[str, Any]) -> str:
-    """Update this job's previous comment if present, else create one."""
+def upsert_comment(repo: str, pr: str, token: str, body: str, settings: dict[str, Any], create: bool = True) -> str:
+    """Update this job's previous comment if present, else create one (unless create is False)."""
     timeout = settings["github_timeout_sec"]
     for comment in list_comments(repo, pr, token, timeout):
         author = (comment.get("user") or {}).get("login")
@@ -228,6 +250,8 @@ def upsert_comment(repo: str, pr: str, token: str, body: str, settings: dict[str
                 "PATCH", f"{GITHUB_API}/repos/{repo}/issues/comments/{comment['id']}", token, timeout, {"body": body}
             )
             return f"updated comment {comment['id']}"
+    if not create:
+        return "no earlier review comment to update"
     created, _ = github("POST", f"{GITHUB_API}/repos/{repo}/issues/{pr}/comments", token, timeout, {"body": body})
     return f"created comment {created.get('id') if isinstance(created, dict) else '?'}"
 
@@ -240,18 +264,25 @@ def sanitize(text: str) -> str:
     through an entity such as "&#64;", and mentions get a zero-width space.
     Code spans and blocks are left untouched: GitHub renders them literally.
     """
-    parts = CODE_RE.split(text)  # odd indices are the captured code segments
-    for i in range(0, len(parts), 2):
-        escaped = parts[i].replace("&", "&amp;").replace("<", "&lt;")
-        parts[i] = MENTION_RE.sub("@" + ZERO_WIDTH_SPACE, escaped)
-    return "".join(parts)
+    out: list[str] = []
+    pos = 0
+    for match in CODE_RE.finditer(text):
+        out.extend((_escape_text(text[pos : match.start()]), match.group(0)))
+        pos = match.end()
+    out.append(_escape_text(text[pos:]))
+    return "".join(out)
+
+
+def _escape_text(text: str) -> str:
+    escaped = text.replace("&", "&amp;").replace("<", "&lt;")
+    return MENTION_RE.sub("@" + ZERO_WIDTH_SPACE, escaped)
 
 
 def footer(model: str, extra: str) -> str:
     return f"<sub>`{model}` · {extra} · advisory only, does not gate merge</sub>"
 
 
-def publish(body: str, dry_run: bool, settings: dict[str, Any]) -> int:
+def publish(body: str, dry_run: bool, settings: dict[str, Any], create: bool = True) -> int:
     if dry_run:
         sys.stdout.write(f"--- dry run, comment body follows ---\n{body}\n")
         return 0
@@ -265,7 +296,7 @@ def publish(body: str, dry_run: bool, settings: dict[str, Any]) -> int:
         sys.stdout.write(f"{body}\n")
         return 0
     try:
-        logger.info(upsert_comment(repo, pr, token, body, settings))
+        logger.info(upsert_comment(repo, pr, token, body, settings, create))
     except ADVISORY_ERRORS as exc:
         return advisory_failure("Could not post the review comment", exc)
     return 0
@@ -284,15 +315,20 @@ def post_notice(reason: str, hint: str, model: str, head: str, dry_run: bool, se
 def handle_review_error(exc: BaseException, model: str, head: str, dry_run: bool, settings: dict[str, Any]) -> int:
     advisory_failure("DeepSeek review unavailable", exc)
     if not isinstance(exc, urllib.error.HTTPError):
+        # Network failures and non-JSON bodies (typically a proxy's error page) are worth
+        # retrying; a well-formed reply with nothing usable in it will likely repeat.
+        network = isinstance(exc, (OSError, http.client.HTTPException, json.JSONDecodeError))
+        hint = TRANSIENT_ERROR_HINT if network else UNUSABLE_REPLY_HINT
         # Only the exception type is posted; messages can echo response content.
-        return post_notice(f"{type(exc).__name__}", TRANSIENT_ERROR_HINT, model, head, dry_run, settings)
+        return post_notice(type(exc).__name__, hint, model, head, dry_run, settings)
     try:
         preview = exc.read()[: settings["error_preview_chars"]].decode(errors="replace")
     except ADVISORY_ERRORS:
         preview = ""
     if preview:
         logger.warning("DeepSeek error body: %s", preview)
-    permanent = 400 <= exc.code < 500 and exc.code not in TRANSIENT_CLIENT_STATUSES
+    client_error = HTTPStatus.BAD_REQUEST <= exc.code < HTTPStatus.INTERNAL_SERVER_ERROR
+    permanent = client_error and exc.code not in TRANSIENT_CLIENT_STATUSES
     hint = CLIENT_ERROR_HINT if permanent else TRANSIENT_ERROR_HINT
     return post_notice(f"DeepSeek returned HTTP {exc.code}", hint, model, head, dry_run, settings)
 
@@ -323,16 +359,28 @@ def main() -> int:
         )
     if not diff.strip():
         logger.info("No reviewable changes after exclusions — skipping.")
-        return 0
+        # Retire an earlier review so it does not look current; never create one,
+        # so PRs that only touch excluded files (e.g. lockfiles) stay quiet.
+        notice = (
+            f"{MARKER}\n{COMMENT_TITLE}\n\n"
+            f"Nothing to review in `{head[:SHORT_SHA_LEN]}`: every change is in an excluded path. "
+            "The earlier review no longer applies.\n\n"
+            f"{footer(model, 'review not run')}"
+        )
+        return publish(notice, dry_run, settings, create=False)
 
     logger.info("reviewing %d chars of diff with %s (truncated=%s)", len(diff), model, truncated)
     try:
-        review, usage = ask_deepseek(diff, truncated, model, api_key, prompts, settings)
+        review, usage, cut_off = ask_deepseek(diff, truncated, model, api_key, prompts, settings)
     except ADVISORY_ERRORS as exc:
         return handle_review_error(exc, model, head, dry_run, settings)
 
     tokens = f"{usage.get('prompt_tokens', '?')} in / {usage.get('completion_tokens', '?')} out"
-    details = f"{tokens} tokens · reviewed `{base[:SHORT_SHA_LEN]}...{head[:SHORT_SHA_LEN]}`{' · diff truncated' if truncated else ''}"
+    details = f"{tokens} tokens · reviewed `{base[:SHORT_SHA_LEN]}...{head[:SHORT_SHA_LEN]}`"
+    if truncated:
+        details += " · diff truncated"
+    if cut_off:
+        details += " · review cut off at max_tokens"
     body = f"{MARKER}\n{COMMENT_TITLE}\n\n{sanitize(review)}\n\n{footer(model, details)}"
     return publish(body, dry_run, settings)
 
