@@ -10,10 +10,11 @@ name: DeepSeek review
 #
 # Fork PRs receive no secrets, so DEEPSEEK_API_KEY is empty there and the script
 # skips cleanly rather than failing.
+#
+# Model and limits: config/deepseek_review.yaml. Prompt: prompts/deepseek_review.yaml.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ permissions:
 
 concurrency:
   # One review per PR: a new push supersedes the review of the previous head.
-  group: deepseek-review-${{ github.event.pull_request.number || github.ref }}
+  group: deepseek-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -31,13 +32,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - name: Install PyYAML
+        # Same version as poetry.lock; the script needs nothing else beyond the stdlib.
+        run: python -m pip install --disable-pip-version-check pyyaml==6.0.3
       - name: Review the diff
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_MODEL: deepseek-v4-pro
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
