@@ -1,11 +1,14 @@
 [tool.poetry]
-package-mode = false
 name = "document-assistant"
 version = "0.1.0"
 description = "Local-first private RAG application for document Q&A"
 authors = ["EGOGE <https://github.com/gosha70>"]
 license = "CC-BY-SA-4.0"
 readme = "README.md"
+packages = [{ include = "src" }]
+
+[tool.poetry.scripts]
+document-assistant = "src.cli.main:main"
 
 [tool.poetry.dependencies]
 python = ">=3.11,<3.14"
