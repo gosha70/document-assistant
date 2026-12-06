@@ -1,0 +1,1082 @@
+{
+  "components": {
+    "Body_ingest_files_ingest_post": {
+      "properties": {
+        "collection_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Collection Name"
+        },
+        "duplicate_strategy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "check",
+          "title": "Duplicate Strategy"
+        },
+        "files": {
+          "items": {
+            "contentMediaType": "application/octet-stream",
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "title": "Body_ingest_files_ingest_post",
+      "type": "object"
+    },
+    "ChatRequest": {
+      "properties": {
+        "collection_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Collection Name"
+        },
+        "history": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/components/schemas/HistoryTurn"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "History"
+        },
+        "min_score": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Min Score"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "score_sources": {
+          "default": false,
+          "title": "Score Sources",
+          "type": "boolean"
+        },
+        "template_type": {
+          "default": "generic",
+          "title": "Template Type",
+          "type": "string"
+        },
+        "top_k": {
+          "anyOf": [
+            {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Top K"
+        },
+        "use_history": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Use History"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "title": "ChatRequest",
+      "type": "object"
+    },
+    "ChatResponse": {
+      "properties": {
+        "answer": {
+          "title": "Answer",
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Metadata"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/components/schemas/SourceCitation"
+          },
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "answer",
+        "sources"
+      ],
+      "title": "ChatResponse",
+      "type": "object"
+    },
+    "DuplicateDetectedResponse": {
+      "properties": {
+        "code": {
+          "const": "duplicate_documents",
+          "title": "Code",
+          "type": "string"
+        },
+        "collection_name": {
+          "title": "Collection Name",
+          "type": "string"
+        },
+        "duplicates": {
+          "items": {
+            "$ref": "#/components/schemas/DuplicateFile"
+          },
+          "title": "Duplicates",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "duplicates",
+        "collection_name",
+        "code"
+      ],
+      "title": "DuplicateDetectedResponse",
+      "type": "object"
+    },
+    "DuplicateFile": {
+      "properties": {
+        "existing_chunk_count": {
+          "title": "Existing Chunk Count",
+          "type": "integer"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        }
+      },
+      "required": [
+        "filename",
+        "existing_chunk_count"
+      ],
+      "title": "DuplicateFile",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_filename",
+            "invalid_filename",
+            "unsupported_file_type",
+            "invalid_duplicate_strategy",
+            "file_too_large",
+            "ingest_failed",
+            "llm_timeout",
+            "embedding_failure",
+            "engine_error",
+            "conflicting_history",
+            "min_score_unavailable",
+            "engine_unavailable",
+            "invalid_request"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "detail",
+        "code"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "HistoryTurn": {
+      "properties": {
+        "content": {
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "HistoryTurn",
+      "type": "object"
+    },
+    "IngestResponse": {
+      "properties": {
+        "code": {
+          "const": "ok",
+          "title": "Code",
+          "type": "string"
+        },
+        "collection_name": {
+          "title": "Collection Name",
+          "type": "string"
+        },
+        "document_count": {
+          "title": "Document Count",
+          "type": "integer"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "replaced_count": {
+          "default": 0,
+          "title": "Replaced Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message",
+        "document_count",
+        "collection_name",
+        "code"
+      ],
+      "title": "IngestResponse",
+      "type": "object"
+    },
+    "NotReadyResponse": {
+      "properties": {
+        "code": {
+          "enum": [
+            "vectorstore_unavailable",
+            "starting"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "status": {
+          "const": "not_ready",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "code"
+      ],
+      "title": "NotReadyResponse",
+      "type": "object"
+    },
+    "ReadyResponse": {
+      "properties": {
+        "collection_exists": {
+          "title": "Collection Exists",
+          "type": "boolean"
+        },
+        "status": {
+          "const": "ready",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "collection_exists"
+      ],
+      "title": "ReadyResponse",
+      "type": "object"
+    },
+    "SourceCitation": {
+      "properties": {
+        "chunk_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Chunk Id"
+        },
+        "excerpt": {
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "full_excerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Full Excerpt"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score"
+        },
+        "score_type": {
+          "anyOf": [
+            {
+              "const": "reranker",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score Type"
+        },
+        "search_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Search Type"
+        }
+      },
+      "required": [
+        "file",
+        "excerpt"
+      ],
+      "title": "SourceCitation",
+      "type": "object"
+    },
+    "StatusResponse": {
+      "properties": {
+        "app_name": {
+          "title": "App Name",
+          "type": "string"
+        },
+        "collection_name": {
+          "title": "Collection Name",
+          "type": "string"
+        },
+        "contract_version": {
+          "title": "Contract Version",
+          "type": "integer"
+        },
+        "document_count": {
+          "title": "Document Count",
+          "type": "integer"
+        },
+        "embedding_model": {
+          "title": "Embedding Model",
+          "type": "string"
+        },
+        "llm_model": {
+          "title": "Llm Model",
+          "type": "string"
+        },
+        "vectorstore_backend": {
+          "title": "Vectorstore Backend",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app_name",
+        "document_count",
+        "collection_name",
+        "embedding_model",
+        "vectorstore_backend",
+        "llm_model",
+        "contract_version"
+      ],
+      "title": "StatusResponse",
+      "type": "object"
+    },
+    "ValidationErrorResponse": {
+      "description": "FastAPI's request-validation body (``detail`` is its error list) plus the code.",
+      "properties": {
+        "code": {
+          "const": "invalid_request",
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Detail",
+          "type": "array"
+        }
+      },
+      "required": [
+        "detail",
+        "code"
+      ],
+      "title": "ValidationErrorResponse",
+      "type": "object"
+    }
+  },
+  "paths": {
+    "/chat": {
+      "post": {
+        "description": "Ask a question against the indexed corpus. Returns answer with source citations.",
+        "operationId": "chat_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Chat Chat Post"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Chat",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/chat/stream": {
+      "post": {
+        "description": "Stream answer tokens via Server-Sent Events. Sources are sent as a final event.",
+        "operationId": "chat_stream_chat_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events: each `data:` line is a StreamEvent as JSON, then `data: [DONE]`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Chat Stream Chat Stream Post"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Chat Stream",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/ingest": {
+      "post": {
+        "description": "Upload and ingest files into the vector store.\n\nduplicate_strategy controls behaviour when a file with the same name already exists:\n  - \"check\"   (default) \u2014 detect duplicates and return 409 with details\n  - \"replace\" \u2014 delete old chunks for matching filenames, then ingest\n  - \"add\"     \u2014 ingest alongside existing chunks (no dedup)\n  - \"skip\"    \u2014 silently skip files that already exist",
+        "operationId": "ingest_files_ingest_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ingest_files_ingest_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DuplicateDetectedResponse"
+                    }
+                  ],
+                  "title": "Response 200 Ingest Files Ingest Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Ingest Files",
+        "tags": [
+          "ingest"
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "description": "Readiness: 200 once startup finished and the vector store answers; 503 otherwise.\n\nA missing collection is still ready (ingest creates it). Never creates a collection.",
+        "operationId": "get_ready_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotReadyResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Ready",
+        "tags": [
+          "status"
+        ]
+      }
+    },
+    "/status": {
+      "get": {
+        "description": "Return current system status: document count, model info, backend.",
+        "operationId": "get_status_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get Status",
+        "tags": [
+          "status"
+        ]
+      }
+    }
+  },
+  "stream_events": {
+    "$defs": {
+      "ErrorEvent": {
+        "properties": {
+          "code": {
+            "enum": [
+              "missing_filename",
+              "invalid_filename",
+              "unsupported_file_type",
+              "invalid_duplicate_strategy",
+              "file_too_large",
+              "ingest_failed",
+              "llm_timeout",
+              "embedding_failure",
+              "engine_error",
+              "conflicting_history",
+              "min_score_unavailable",
+              "engine_unavailable",
+              "invalid_request"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "type": {
+            "const": "error",
+            "default": "error",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "ErrorEvent",
+        "type": "object"
+      },
+      "MetadataEvent": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/PipelineMetadata"
+          },
+          "type": {
+            "const": "metadata",
+            "default": "metadata",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "MetadataEvent",
+        "type": "object"
+      },
+      "PipelineMetadata": {
+        "properties": {
+          "corrective_triggered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Corrective Triggered"
+          },
+          "decomposed_queries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Decomposed Queries"
+          },
+          "hyde_used": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hyde Used"
+          },
+          "retrieval_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retrieval Confidence"
+          }
+        },
+        "title": "PipelineMetadata",
+        "type": "object"
+      },
+      "SourceCitation": {
+        "properties": {
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chunk Id"
+          },
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "full_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Excerpt"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Score"
+          },
+          "score_type": {
+            "anyOf": [
+              {
+                "const": "reranker",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Score Type"
+          },
+          "search_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search Type"
+          }
+        },
+        "required": [
+          "file",
+          "excerpt"
+        ],
+        "title": "SourceCitation",
+        "type": "object"
+      },
+      "SourcesEvent": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/SourceCitation"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "type": {
+            "const": "sources",
+            "default": "sources",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "title": "SourcesEvent",
+        "type": "object"
+      },
+      "TokenEvent": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "type": {
+            "const": "token",
+            "default": "token",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "TokenEvent",
+        "type": "object"
+      },
+      "VerificationEvent": {
+        "properties": {
+          "result": {
+            "additionalProperties": true,
+            "title": "Result",
+            "type": "object"
+          },
+          "type": {
+            "const": "verification",
+            "default": "verification",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "VerificationEvent",
+        "type": "object"
+      }
+    },
+    "discriminator": {
+      "mapping": {
+        "error": "#/$defs/ErrorEvent",
+        "metadata": "#/$defs/MetadataEvent",
+        "sources": "#/$defs/SourcesEvent",
+        "token": "#/$defs/TokenEvent",
+        "verification": "#/$defs/VerificationEvent"
+      },
+      "propertyName": "type"
+    },
+    "oneOf": [
+      {
+        "$ref": "#/$defs/TokenEvent"
+      },
+      {
+        "$ref": "#/$defs/SourcesEvent"
+      },
+      {
+        "$ref": "#/$defs/VerificationEvent"
+      },
+      {
+        "$ref": "#/$defs/MetadataEvent"
+      },
+      {
+        "$ref": "#/$defs/ErrorEvent"
+      }
+    ]
+  }
+}

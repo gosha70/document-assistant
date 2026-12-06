@@ -7,6 +7,33 @@ from langchain_core.embeddings import Embeddings
 logger = logging.getLogger(__name__)
 
 
+class EmbeddingFailure(RuntimeError):
+    """An embedding model call failed (raised from the original exception)."""
+
+
+class GuardedEmbeddings(Embeddings):
+    """LangChain ``Embeddings`` wrapper that re-raises any model failure as :class:`EmbeddingFailure`.
+
+    Backends embed through either the adapter or the LangChain object it hands out,
+    so both go through this guard and callers can tell an embedding failure apart.
+    """
+
+    def __init__(self, inner: Embeddings):
+        self._inner = inner
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        try:
+            return self._inner.embed_documents(texts)
+        except Exception as e:
+            raise EmbeddingFailure(f"embedding failed: {type(e).__name__}") from e
+
+    def embed_query(self, text: str) -> list[float]:
+        try:
+            return self._inner.embed_query(text)
+        except Exception as e:
+            raise EmbeddingFailure(f"embedding failed: {type(e).__name__}") from e
+
+
 class EmbeddingAdapter(ABC):
     """Interface for embedding model adapters."""
 
@@ -87,11 +114,13 @@ class InstructorEmbeddingAdapter(EmbeddingAdapter):
 
         self._model_name = model_name
         self._model = SentenceTransformer(model_name, device=device)
-        self._embeddings = InstructorLangChainEmbeddings(
-            model=self._model,
-            embed_instruction=embed_instruction,
-            query_instruction=query_instruction,
-            normalize_embeddings=normalize_embeddings,
+        self._embeddings = GuardedEmbeddings(
+            InstructorLangChainEmbeddings(
+                model=self._model,
+                embed_instruction=embed_instruction,
+                query_instruction=query_instruction,
+                normalize_embeddings=normalize_embeddings,
+            )
         )
         logger.info(f"Loaded Instructor embedding model: {model_name} on {device}")
 
@@ -124,10 +153,12 @@ class HuggingFaceEmbeddingAdapter(EmbeddingAdapter):
         from langchain_huggingface import HuggingFaceEmbeddings
 
         self._model_name = model_name
-        self._embeddings = HuggingFaceEmbeddings(
-            model_name=model_name,
-            model_kwargs={"device": device},
-            encode_kwargs={"normalize_embeddings": normalize_embeddings},
+        self._embeddings = GuardedEmbeddings(
+            HuggingFaceEmbeddings(
+                model_name=model_name,
+                model_kwargs={"device": device},
+                encode_kwargs={"normalize_embeddings": normalize_embeddings},
+            )
         )
 
     @property

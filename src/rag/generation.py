@@ -9,6 +9,7 @@ from langchain_core.prompts import PromptTemplate
 
 from src.config.settings import get_settings
 from src.rag.context_firewall import sanitize_document_text
+from src.rag.reranking import SCORE_TYPE_RERANKER, SOURCE_SCORE_KEY
 from src.utils.metrics import get_metrics_collector
 
 logger = logging.getLogger(__name__)
@@ -171,15 +172,24 @@ class Generator:
 
     @staticmethod
     def extract_sources(documents: list[Document]) -> list[dict]:
-        """Extract source citations from documents."""
-        return [
-            {
-                "file": doc.metadata.get("source", "unknown"),
-                "page": doc.metadata.get("page"),
-                "excerpt": doc.page_content[:200],
-                "chunk_id": doc.metadata.get("id"),
-                "search_type": doc.metadata.get("search_type"),
-                "full_excerpt": doc.page_content[:500],
-            }
-            for doc in documents
-        ]
+        """Extract source citations from documents.
+
+        ``score``/``score_type`` carry the reranker relevance QueryOrchestrator attached
+        (``None`` when the document was not scored).
+        """
+        sources = []
+        for doc in documents:
+            score = doc.metadata.get(SOURCE_SCORE_KEY)
+            sources.append(
+                {
+                    "file": doc.metadata.get("source", "unknown"),
+                    "page": doc.metadata.get("page"),
+                    "excerpt": doc.page_content[:200],
+                    "chunk_id": doc.metadata.get("id"),
+                    "search_type": doc.metadata.get("search_type"),
+                    "full_excerpt": doc.page_content[:500],
+                    "score": score,
+                    "score_type": SCORE_TYPE_RERANKER if score is not None else None,
+                }
+            )
+        return sources

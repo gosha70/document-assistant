@@ -19,6 +19,21 @@ reranker:
   model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
   top_k: 5
 
+# Per-request retrieval overrides on /chat and /chat/stream.
+retrieval:
+  # Upper bound for a request's `top_k`.
+  max_top_k: 20
+  # Default reranker-relevance threshold in [0, 1]; null = off.
+  # Requires the reranker: startup fails if this is set and reranker.enabled is false.
+  min_score: null
+
+# Structured chat history sent by clients (`ChatRequest.history`).
+history:
+  # Newest turns kept; older ones are dropped first.
+  max_turns: 10
+  # Total characters of turn content kept; a single newer turn above this is truncated.
+  max_chars: 4000
+
 chunking:
   chunk_size: 512
   chunk_overlap: 50

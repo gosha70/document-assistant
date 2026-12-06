@@ -5,11 +5,12 @@ from typing import Optional
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
+from chromadb.errors import NotFoundError
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from src.rag.vectorstore import VectorStoreBackend
-from src.rag.embeddings import EmbeddingAdapter
+from src.rag.embeddings import EmbeddingAdapter, EmbeddingFailure
 
 logger = logging.getLogger(__name__)
 
@@ -115,12 +116,18 @@ class ChromaBackend(VectorStoreBackend):
         self._validated_collections.add(collection_name)
 
     def _get_lc_query_embedding(self, model_name: str, query: str) -> list[float]:
-        """Encode a query with the named sentence-transformers model (cached)."""
-        if model_name not in self._lc_models:
-            from sentence_transformers import SentenceTransformer
+        """Encode a query with the named sentence-transformers model (cached).
 
-            self._lc_models[model_name] = SentenceTransformer(model_name)
-        vec = self._lc_models[model_name].encode(query, normalize_embeddings=True)
+        Any model failure (load or encode) is raised as :class:`EmbeddingFailure`.
+        """
+        try:
+            if model_name not in self._lc_models:
+                from sentence_transformers import SentenceTransformer
+
+                self._lc_models[model_name] = SentenceTransformer(model_name)
+            vec = self._lc_models[model_name].encode(query, normalize_embeddings=True)
+        except Exception as e:
+            raise EmbeddingFailure(f"late-chunking query embedding failed: {type(e).__name__}") from e
         return vec.tolist() if hasattr(vec, "tolist") else list(vec)
 
     def _set_provenance(
@@ -145,6 +152,16 @@ class ChromaBackend(VectorStoreBackend):
             collection.modify(metadata=meta)
         except Exception as e:
             logger.warning(f"Failed to set embedding provenance on '{collection_name}': {e}")
+
+    def ping(self) -> None:
+        self._client.heartbeat()
+
+    def collection_exists(self, collection_name: str) -> bool:
+        try:
+            self._client.get_collection(collection_name)
+        except NotFoundError:
+            return False
+        return True
 
     def _collection_exists(self, collection_name: str) -> bool:
         """Check whether a collection already exists in the Chroma store."""

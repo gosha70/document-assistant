@@ -51,6 +51,17 @@ class VectorStoreBackend(ABC):
         return self.search_by_vector(embedding=dense_embedding, collection_name=collection_name, k=k)
 
     @abstractmethod
+    def ping(self) -> None:
+        """Check that the store is reachable; raise on failure.
+
+        Must not swallow exceptions and must never create or modify a collection.
+        """
+
+    @abstractmethod
+    def collection_exists(self, collection_name: str) -> bool:
+        """Whether ``collection_name`` exists; raise if the store cannot be queried. Never creates it."""
+
+    @abstractmethod
     def delete(self, ids: list[str], collection_name: str) -> None:
         """Delete documents by ID."""
 

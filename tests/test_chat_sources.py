@@ -165,12 +165,12 @@ class TestStreamingMetadataEvent:
 
         original_get = _deps.get_orchestrator
 
-        def patched_get_orchestrator(collection_name, template_type, use_history):
-            orch = original_get(collection_name, template_type, use_history)
+        def patched_get_orchestrator(*args, **kwargs):
+            orch = original_get(*args, **kwargs)
             original_run_stream = orch.run_stream
 
-            def mock_run_stream(question):
-                docs, token_iter, get_sources, metadata = original_run_stream(question)
+            def mock_run_stream(question, **kwargs):
+                docs, token_iter, get_sources, metadata = original_run_stream(question, **kwargs)
                 metadata["decomposed_queries"] = ["sub-q1", "sub-q2"]
                 metadata["hyde_used"] = True
                 metadata["retrieval_confidence"] = 0.45

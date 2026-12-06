@@ -666,3 +666,63 @@ class TestBackendFactory:
         with patch("src.rag.embeddings.InstructorEmbeddingAdapter"):
             with pytest.raises(ValueError, match="qdrant"):
                 _create_backend(settings)
+
+
+class TestNamedVectorQueriesAgainstLocalQdrant:
+    """Hybrid collections use named vectors; every search method must work on them.
+
+    Runs against qdrant-client's in-process local mode (no server), so the query
+    shapes are validated by the real client rather than a mock. Regression test for
+    the removed ``NamedVector``/``NamedSparseVector`` query models.
+    """
+
+    TEXTS = ["machine learning models", "deep neural networks", "cooking pasta recipes"]
+
+    def _backend(self):
+        from qdrant_client import QdrantClient
+
+        def embed(text: str) -> list[float]:
+            return [float(len(text) % 7) + 1.0, float(text.count("e")) + 1.0, float(text.count("n")) + 1.0, 1.0]
+
+        emb = MagicMock()
+        emb.model_name = "test-model"
+        emb.embed_query.side_effect = embed
+        emb.embed_documents.side_effect = lambda texts: [embed(t) for t in texts]
+
+        with patch("qdrant_client.QdrantClient", return_value=QdrantClient(location=":memory:")):
+            from src.rag.qdrant_backend import QdrantBackend
+
+            backend = QdrantBackend(
+                embedding=emb,
+                url="http://localhost:6333",
+                hybrid_settings={"enabled": True, "rrf_k": 60},
+            )
+        backend.store(
+            [Document(page_content=t, metadata={"source": f"{i}.txt"}) for i, t in enumerate(self.TEXTS)],
+            "named_col",
+        )
+        assert backend._collection_vector_format["named_col"] == "named"
+        return backend, embed
+
+    def test_search(self):
+        backend, _ = self._backend()
+        assert {d.page_content for d in backend.search("neural networks", "named_col", k=3)} == set(self.TEXTS)
+
+    def test_hybrid_search_uses_fusion_without_falling_back(self, caplog):
+        backend, _ = self._backend()
+        with caplog.at_level("WARNING", logger="src.rag.qdrant_backend"):
+            results = backend.hybrid_search("neural networks", "named_col", k=3)
+        assert results and results[0].page_content == "deep neural networks"
+        assert "falling back" not in caplog.text
+
+    def test_search_by_vector(self):
+        backend, embed = self._backend()
+        results = backend.search_by_vector(embed("deep neural networks"), "named_col", k=3)
+        assert {d.page_content for d in results} == set(self.TEXTS)
+
+    def test_hybrid_search_by_vector_uses_fusion_without_falling_back(self, caplog):
+        backend, embed = self._backend()
+        with caplog.at_level("WARNING", logger="src.rag.qdrant_backend"):
+            results = backend.hybrid_search_by_vector(embed("x"), "neural networks", "named_col", k=3)
+        assert results and results[0].page_content == "deep neural networks"
+        assert "falling back" not in caplog.text

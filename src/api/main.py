@@ -10,6 +10,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.config.settings import get_settings
+from src.api.errors import register_error_handlers
 from src.api.middleware.auth import AuthMiddleware
 from src.api.middleware.ratelimit import RateLimitMiddleware
 from src.api.middleware.telemetry import TelemetryMiddleware
@@ -80,6 +81,15 @@ def _create_backend(settings, embedding=None):
         )
     else:
         raise ValueError(f"Unknown vectorstore backend: '{backend_type}'. Supported: chroma, qdrant")
+
+
+def _validate_retrieval_config(settings):
+    """Fail startup on a retrieval config that cannot work."""
+    if settings.retrieval.min_score is not None and not settings.reranker.enabled:
+        raise ValueError(
+            "retrieval.min_score is set but reranker.enabled is false: min_score compares "
+            "reranker relevance, so enable the reranker or set retrieval.min_score to null"
+        )
 
 
 def _create_reranker(settings):
@@ -181,8 +191,15 @@ async def lifespan(app: FastAPI):
     """Startup and shutdown lifecycle for the FastAPI application."""
     settings = get_settings()
     logger.info(f"Starting {settings.app.name}")
+    _validate_retrieval_config(settings)
 
-    from src.api.deps import set_vectorstore_backend, set_llm, set_reranker, set_embedding
+    from src.api.deps import (
+        set_vectorstore_backend,
+        set_llm,
+        set_reranker,
+        set_embedding,
+        set_startup_complete,
+    )
 
     # Initialise embedding adapter (needed by orchestrator for HyDE)
     embedding = _create_embedding(settings)
@@ -240,7 +257,11 @@ async def lifespan(app: FastAPI):
         report_thread.start()
         logger.info(f"Periodic report thread started (interval={settings.reporting.interval_seconds}s)")
 
+    set_startup_complete(True)
+
     yield
+
+    set_startup_complete(False)
 
     # Stop periodic report thread
     _report_stop_event.set()
@@ -270,6 +291,7 @@ def create_app() -> FastAPI:
     app.add_middleware(AuthMiddleware)
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(TelemetryMiddleware)
+    register_error_handlers(app)
 
     app.include_router(chat.router)
     app.include_router(ingest.router)
