@@ -5,6 +5,7 @@ The app is the real one from ``create_app()`` with a no-op lifespan, so routers,
 middleware and the error handler are wired exactly as in production.
 """
 
+import http.client
 import json
 import os
 from contextlib import asynccontextmanager
@@ -772,6 +773,21 @@ def test_contract_schema_matches_the_snapshot_for_its_version():
         "The engine contract schema changed. Bump ENGINE_CONTRACT_VERSION in src/api/contract.py "
         f"and create the new snapshot with {UPDATE_SNAPSHOT_ENV}=1; existing snapshots are never rewritten."
     )
+
+
+def test_contract_responses_do_not_use_python_reason_phrases():
+    """Every response description is set explicitly, so the snapshot matches on every supported Python.
+
+    FastAPI falls back to ``http.client.responses`` for an undescribed status, and Python 3.13
+    renamed 413 and 422, so a snapshot built on one Python would fail on another.
+    """
+    phrases = set(http.client.responses.values())
+    for path, operations in contract_schema()["paths"].items():
+        for method, operation in operations.items():
+            for status, response in operation["responses"].items():
+                assert response["description"] not in phrases, (
+                    f"{method.upper()} {path} {status}: give the declared response an explicit description"
+                )
 
 
 def test_contract_version_is_not_configurable():

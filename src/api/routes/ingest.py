@@ -7,7 +7,16 @@ from typing import Optional, Union
 
 from langchain_core.documents import Document
 
-from src.api.contract import CODE_DUPLICATE_DOCUMENTS, CODE_INGEST_FAILED, CODE_INVALID_DUPLICATE_STRATEGY, CODE_OK
+from src.api.contract import (
+    CODE_DUPLICATE_DOCUMENTS,
+    CODE_INGEST_FAILED,
+    CODE_INVALID_DUPLICATE_STRATEGY,
+    CODE_OK,
+    DESCRIPTION_BAD_REQUEST,
+    DESCRIPTION_INTERNAL_ERROR,
+    DESCRIPTION_INVALID_REQUEST,
+    DESCRIPTION_TOO_LARGE,
+)
 from src.api.errors import INTERNAL_ERROR_DETAIL, EngineHTTPException
 from src.api.schemas import (
     DuplicateDetectedResponse,
@@ -111,10 +120,13 @@ def _load_and_split(file_path: str) -> list[Document]:
     "/ingest",
     responses={
         HTTPStatus.OK.value: {"model": Union[IngestResponse, DuplicateDetectedResponse]},
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.REQUEST_ENTITY_TOO_LARGE.value: {"model": ErrorResponse},
-        HTTPStatus.UNPROCESSABLE_ENTITY.value: {"model": ValidationErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse, "description": DESCRIPTION_BAD_REQUEST},
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE.value: {"model": ErrorResponse, "description": DESCRIPTION_TOO_LARGE},
+        HTTPStatus.UNPROCESSABLE_ENTITY.value: {
+            "model": ValidationErrorResponse,
+            "description": DESCRIPTION_INVALID_REQUEST,
+        },
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse, "description": DESCRIPTION_INTERNAL_ERROR},
     },
 )
 async def ingest_files(

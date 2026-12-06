@@ -12,6 +12,9 @@ from src.api.contract import (
     CODE_ENGINE_UNAVAILABLE,
     CODE_INVALID_REQUEST,
     CODE_MIN_SCORE_UNAVAILABLE,
+    DESCRIPTION_INTERNAL_ERROR,
+    DESCRIPTION_INVALID_REQUEST,
+    DESCRIPTION_UNAVAILABLE,
 )
 from src.api.errors import INTERNAL_ERROR_DETAIL, EngineHTTPException, chat_error, classify_chat_error
 from src.api.schemas import (
@@ -40,9 +43,12 @@ NO_DOCUMENTS_ANSWER = "No relevant documents found for your question."
 
 # Declared error responses of both chat routes (every body carries `code`).
 _CHAT_ERRORS: dict[int | str, dict[str, Any]] = {
-    HTTPStatus.UNPROCESSABLE_ENTITY.value: {"model": Union[ErrorResponse, ValidationErrorResponse]},
-    HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
-    HTTPStatus.SERVICE_UNAVAILABLE.value: {"model": ErrorResponse},
+    HTTPStatus.UNPROCESSABLE_ENTITY.value: {
+        "model": Union[ErrorResponse, ValidationErrorResponse],
+        "description": DESCRIPTION_INVALID_REQUEST,
+    },
+    HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse, "description": DESCRIPTION_INTERNAL_ERROR},
+    HTTPStatus.SERVICE_UNAVAILABLE.value: {"model": ErrorResponse, "description": DESCRIPTION_UNAVAILABLE},
 }
 _STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
     HTTPStatus.OK.value: {

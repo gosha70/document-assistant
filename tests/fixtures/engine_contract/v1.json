@@ -535,7 +535,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Invalid request; see `code`"
           },
           "500": {
             "content": {
@@ -545,7 +545,7 @@
                 }
               }
             },
-            "description": "Internal Server Error"
+            "description": "Internal error; see `code`"
           },
           "503": {
             "content": {
@@ -555,7 +555,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Not available; see `code`"
           }
         },
         "summary": "Chat",
@@ -608,7 +608,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Invalid request; see `code`"
           },
           "500": {
             "content": {
@@ -618,7 +618,7 @@
                 }
               }
             },
-            "description": "Internal Server Error"
+            "description": "Internal error; see `code`"
           },
           "503": {
             "content": {
@@ -628,7 +628,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Not available; see `code`"
           }
         },
         "summary": "Chat Stream",
@@ -678,7 +678,7 @@
                 }
               }
             },
-            "description": "Bad Request"
+            "description": "Rejected upload; see `code`"
           },
           "413": {
             "content": {
@@ -688,7 +688,7 @@
                 }
               }
             },
-            "description": "Content Too Large"
+            "description": "Upload too large; see `code`"
           },
           "422": {
             "content": {
@@ -698,7 +698,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Invalid request; see `code`"
           },
           "500": {
             "content": {
@@ -708,7 +708,7 @@
                 }
               }
             },
-            "description": "Internal Server Error"
+            "description": "Internal error; see `code`"
           }
         },
         "summary": "Ingest Files",
@@ -740,7 +740,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Not available; see `code`"
           }
         },
         "summary": "Get Ready",
@@ -772,7 +772,7 @@
                 }
               }
             },
-            "description": "Internal Server Error"
+            "description": "Internal error; see `code`"
           }
         },
         "summary": "Get Status",

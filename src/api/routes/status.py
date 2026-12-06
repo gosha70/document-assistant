@@ -9,6 +9,8 @@ from src.api.contract import (
     CODE_ENGINE_ERROR,
     CODE_STARTING,
     CODE_VECTORSTORE_UNAVAILABLE,
+    DESCRIPTION_INTERNAL_ERROR,
+    DESCRIPTION_UNAVAILABLE,
     ENGINE_CONTRACT_VERSION,
     NOT_READY_STATUS,
     READY_STATUS,
@@ -27,7 +29,9 @@ router = APIRouter(tags=["status"])
 @router.get(
     "/status",
     response_model=StatusResponse,
-    responses={HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse}},
+    responses={
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse, "description": DESCRIPTION_INTERNAL_ERROR}
+    },
 )
 def get_status():
     """Return current system status: document count, model info, backend."""
@@ -69,7 +73,9 @@ def _not_ready(code: Literal["vectorstore_unavailable", "starting"]) -> JSONResp
 @router.get(
     "/ready",
     response_model=ReadyResponse,
-    responses={HTTPStatus.SERVICE_UNAVAILABLE.value: {"model": NotReadyResponse}},
+    responses={
+        HTTPStatus.SERVICE_UNAVAILABLE.value: {"model": NotReadyResponse, "description": DESCRIPTION_UNAVAILABLE}
+    },
 )
 def get_ready():
     """Readiness: 200 once startup finished and the vector store answers; 503 otherwise.

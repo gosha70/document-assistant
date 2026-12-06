@@ -12,6 +12,15 @@ ENGINE_CONTRACT_VERSION: Final = 1
 # Routes covered by the contract: coded errors and the schema snapshot.
 CONTRACT_PATHS: Final = ("/chat", "/chat/stream", "/ingest", "/ready", "/status")
 
+# OpenAPI descriptions of declared error responses. Without one, FastAPI uses Python's
+# HTTP reason phrase, which differs between Python versions (413 and 422 were renamed in
+# 3.13), so the schema snapshot would only match the Python that generated it.
+DESCRIPTION_BAD_REQUEST: Final = "Rejected upload; see `code`"
+DESCRIPTION_TOO_LARGE: Final = "Upload too large; see `code`"
+DESCRIPTION_INVALID_REQUEST: Final = "Invalid request; see `code`"
+DESCRIPTION_INTERNAL_ERROR: Final = "Internal error; see `code`"
+DESCRIPTION_UNAVAILABLE: Final = "Not available; see `code`"
+
 # Ingest
 CODE_OK: Final = "ok"
 CODE_DUPLICATE_DOCUMENTS: Final = "duplicate_documents"
