@@ -5,7 +5,7 @@ from typing import Optional
 from langchain_core.documents import Document
 
 from src.rag.vectorstore import VectorStoreBackend
-from src.rag.embeddings import EmbeddingAdapter
+from src.rag.embeddings import EmbeddingAdapter, EmbeddingFailure
 
 logger = logging.getLogger(__name__)
 
@@ -156,12 +156,18 @@ class QdrantBackend(VectorStoreBackend):
         self._validated_collections.add(collection_name)
 
     def _get_lc_query_embedding(self, model_name: str, query: str) -> list[float]:
-        """Encode a query with the named sentence-transformers model (cached)."""
-        if model_name not in self._lc_models:
-            from sentence_transformers import SentenceTransformer
+        """Encode a query with the named sentence-transformers model (cached).
 
-            self._lc_models[model_name] = SentenceTransformer(model_name)
-        vec = self._lc_models[model_name].encode(query, normalize_embeddings=True)
+        Any model failure (load or encode) is raised as :class:`EmbeddingFailure`.
+        """
+        try:
+            if model_name not in self._lc_models:
+                from sentence_transformers import SentenceTransformer
+
+                self._lc_models[model_name] = SentenceTransformer(model_name)
+            vec = self._lc_models[model_name].encode(query, normalize_embeddings=True)
+        except Exception as e:
+            raise EmbeddingFailure(f"late-chunking query embedding failed: {type(e).__name__}") from e
         return vec.tolist() if hasattr(vec, "tolist") else list(vec)
 
     def _ensure_collection_for_write(self, collection_name: str, vector_size: Optional[int] = None) -> None:
@@ -470,15 +476,11 @@ class QdrantBackend(VectorStoreBackend):
             query_vector = self._embedding.embed_query(query)
 
         fmt = self._collection_vector_format.get(collection_name, "single")
-        query_arg = query_vector
-        if fmt == "named":
-            from qdrant_client.models import NamedVector
-
-            query_arg = NamedVector(name="dense", vector=query_vector)
 
         results = self._client.query_points(
             collection_name=collection_name,
-            query=query_arg,
+            query=query_vector,
+            using="dense" if fmt == "named" else None,
             limit=k + 2,  # extra to account for sentinel filtering
             with_payload=True,
         )
@@ -507,7 +509,7 @@ class QdrantBackend(VectorStoreBackend):
         if not self._hybrid_enabled or fmt != "named":
             return self.search(query, collection_name, k)
 
-        from qdrant_client.models import Prefetch, Fusion, FusionQuery, NamedVector, NamedSparseVector
+        from qdrant_client.models import Prefetch, Fusion, FusionQuery
         from qdrant_client.models import SparseVector as QdrantSparseVector
 
         provenance = self.get_embedding_provenance(collection_name)
@@ -523,17 +525,16 @@ class QdrantBackend(VectorStoreBackend):
                 collection_name=collection_name,
                 prefetch=[
                     Prefetch(
-                        query=NamedVector(name="dense", vector=query_vector),
+                        query=query_vector,
+                        using="dense",
                         limit=k * 2,
                     ),
                     Prefetch(
-                        query=NamedSparseVector(
-                            name="sparse",
-                            vector=QdrantSparseVector(
-                                indices=sparse_vec.indices,
-                                values=sparse_vec.values,
-                            ),
+                        query=QdrantSparseVector(
+                            indices=sparse_vec.indices,
+                            values=sparse_vec.values,
                         ),
+                        using="sparse",
                         limit=k * 2,
                     ),
                 ],
@@ -566,16 +567,10 @@ class QdrantBackend(VectorStoreBackend):
         self._validate_collection(collection_name)
         fmt = self._collection_vector_format.get(collection_name, "single")
 
-        if fmt == "named":
-            from qdrant_client.models import NamedVector
-
-            query_arg = NamedVector(name="dense", vector=embedding)
-        else:
-            query_arg = embedding
-
         results = self._client.query_points(
             collection_name=collection_name,
-            query=query_arg,
+            query=embedding,
+            using="dense" if fmt == "named" else None,
             limit=k + 2,
             with_payload=True,
         )
@@ -605,7 +600,7 @@ class QdrantBackend(VectorStoreBackend):
         if not self._hybrid_enabled or fmt != "named":
             return self.search_by_vector(dense_embedding, collection_name, k)
 
-        from qdrant_client.models import Prefetch, Fusion, FusionQuery, NamedVector, NamedSparseVector
+        from qdrant_client.models import Prefetch, Fusion, FusionQuery
         from qdrant_client.models import SparseVector as QdrantSparseVector
 
         encoder = self._get_token_encoder(collection_name)
@@ -616,17 +611,16 @@ class QdrantBackend(VectorStoreBackend):
                 collection_name=collection_name,
                 prefetch=[
                     Prefetch(
-                        query=NamedVector(name="dense", vector=dense_embedding),
+                        query=dense_embedding,
+                        using="dense",
                         limit=k * 2,
                     ),
                     Prefetch(
-                        query=NamedSparseVector(
-                            name="sparse",
-                            vector=QdrantSparseVector(
-                                indices=sparse_vec.indices,
-                                values=sparse_vec.values,
-                            ),
+                        query=QdrantSparseVector(
+                            indices=sparse_vec.indices,
+                            values=sparse_vec.values,
                         ),
+                        using="sparse",
                         limit=k * 2,
                     ),
                 ],
@@ -646,6 +640,12 @@ class QdrantBackend(VectorStoreBackend):
             if len(documents) >= k:
                 break
         return documents
+
+    def ping(self) -> None:
+        self._client.get_collections()
+
+    def collection_exists(self, collection_name: str) -> bool:
+        return self._client.collection_exists(collection_name)
 
     def delete(self, ids: list[str], collection_name: str) -> None:
         from qdrant_client.models import PointIdsList

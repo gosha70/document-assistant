@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Annotated, Any, Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -9,13 +9,29 @@ class SourceCitation(BaseModel):
     chunk_id: Optional[str] = None
     search_type: Optional[str] = None
     full_excerpt: Optional[str] = None
+    # Reranker relevance in [0, 1]; null when the source was not scored or reranking is disabled.
+    score: Optional[float] = None
+    score_type: Optional[Literal["reranker"]] = None
+
+
+class HistoryTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1)
 
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1)
     collection_name: Optional[str] = None
-    use_history: bool = False
+    # null (omitted) follows `history`: the history prompt variant iff turns are sent.
+    use_history: Optional[bool] = None
     template_type: str = "generic"
+    history: Optional[list[HistoryTurn]] = None
+    # Final number of documents for generation; bounded by retrieval.max_top_k.
+    top_k: Optional[int] = Field(default=None, ge=1)
+    # Reranker-relevance threshold; null falls back to retrieval.min_score.
+    min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    # Score every final source with the reranker (one extra pass when not already scored).
+    score_sources: bool = False
 
 
 class ChatResponse(BaseModel):
@@ -33,6 +49,7 @@ class IngestResponse(BaseModel):
     document_count: int
     collection_name: str
     replaced_count: int = 0
+    code: Literal["ok"]
 
 
 class StatusResponse(BaseModel):
@@ -41,6 +58,18 @@ class StatusResponse(BaseModel):
     collection_name: str
     embedding_model: str
     vectorstore_backend: str
+    llm_model: str
+    contract_version: int
+
+
+class ReadyResponse(BaseModel):
+    status: Literal["ready"]
+    collection_exists: bool
+
+
+class NotReadyResponse(BaseModel):
+    status: Literal["not_ready"]
+    code: Literal["vectorstore_unavailable", "starting"]
 
 
 class CollectionInfo(BaseModel):
@@ -71,6 +100,7 @@ class DuplicateDetectedResponse(BaseModel):
     message: str
     duplicates: list[DuplicateFile]
     collection_name: str
+    code: Literal["duplicate_documents"]
 
 
 class ChunkSample(BaseModel):
@@ -121,8 +151,74 @@ class ReportSnapshot(BaseModel):
     retrieval_no_source_count: int
 
 
+# Every machine-readable error code (src/api/contract.py); a new code is a contract change.
+ErrorCode = Literal[
+    "missing_filename",
+    "invalid_filename",
+    "unsupported_file_type",
+    "invalid_duplicate_strategy",
+    "file_too_large",
+    "ingest_failed",
+    "llm_timeout",
+    "embedding_failure",
+    "engine_error",
+    "conflicting_history",
+    "min_score_unavailable",
+    "engine_unavailable",
+    "invalid_request",
+]
+
+
 class ErrorResponse(BaseModel):
     detail: str
+    code: ErrorCode
+
+
+class ValidationErrorResponse(BaseModel):
+    """FastAPI's request-validation body (``detail`` is its error list) plus the code."""
+
+    detail: list[dict[str, Any]]
+    code: Literal["invalid_request"]
+
+
+# Server-sent events of /chat/stream: each `data:` line is one of these, then `data: [DONE]`.
+class TokenEvent(BaseModel):
+    type: Literal["token"] = "token"
+    content: str
+
+
+class SourcesEvent(BaseModel):
+    type: Literal["sources"] = "sources"
+    sources: list[SourceCitation]
+
+
+class VerificationEvent(BaseModel):
+    type: Literal["verification"] = "verification"
+    result: dict[str, Any]
+
+
+class PipelineMetadata(BaseModel):
+    decomposed_queries: Optional[list[str]] = None
+    hyde_used: Optional[bool] = None
+    retrieval_confidence: Optional[float] = None
+    corrective_triggered: Optional[bool] = None
+
+
+class MetadataEvent(BaseModel):
+    type: Literal["metadata"] = "metadata"
+    data: PipelineMetadata
+
+
+class ErrorEvent(BaseModel):
+    type: Literal["error"] = "error"
+    detail: str
+    code: ErrorCode
+
+
+StreamEvent = Annotated[
+    Union[TokenEvent, SourcesEvent, VerificationEvent, MetadataEvent, ErrorEvent],
+    Field(discriminator="type"),
+]
 
 
 class StudyRequest(BaseModel):

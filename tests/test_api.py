@@ -434,6 +434,7 @@ class TestAuthMiddleware:
                     mock_status_settings.return_value.vectorstore.collection_name = "test"
                     mock_status_settings.return_value.app.name = "Test"
                     mock_status_settings.return_value.vectorstore.backend = "chroma"
+                    mock_status_settings.return_value.llm.model = "test-model"
                     resp = c.get("/status")
                     assert resp.status_code == 200
 

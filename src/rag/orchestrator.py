@@ -15,6 +15,7 @@ from langchain_core.documents import Document
 from src.config.settings import Settings
 from src.rag.embeddings import EmbeddingAdapter
 from src.rag.generation import Generator
+from src.rag.reranking import SOURCE_SCORE_KEY, relevance
 from src.rag.retrieval import Retriever, deduplicate_docs
 from src.utils.metrics import get_metrics_collector
 
@@ -144,6 +145,43 @@ class QueryOrchestrator:
         return merged
 
     # ------------------------------------------------------------------
+    # Source scores (shared by every retrieval path)
+    # ------------------------------------------------------------------
+
+    def _score_and_filter(
+        self,
+        query: str,
+        documents: list[Document],
+        score_sources: bool,
+        min_score: float | None,
+    ) -> list[Document]:
+        """Attach reranker relevance to the final documents, then apply ``min_score``.
+
+        Without opt-in, a document keeps only the score the retrieval path already
+        computed for this query; no extra reranker call is made. With ``score_sources``
+        or a ``min_score``, unscored documents are scored in place, order unchanged.
+        """
+        reranker = self._retriever._reranker
+        scorer = reranker if reranker is not None and reranker.can_score else None
+        if min_score is not None and scorer is None:
+            raise ValueError("min_score requires an enabled reranker")
+
+        if scorer is not None and (score_sources or min_score is not None):
+            unscored = [doc for doc in documents if relevance(doc, query) is None]
+            if unscored:
+                scorer.score(query, unscored)
+
+        for doc in documents:
+            doc.metadata[SOURCE_SCORE_KEY] = relevance(doc, query) if scorer is not None else None
+
+        if min_score is None:
+            return documents
+        kept = [doc for doc in documents if doc.metadata[SOURCE_SCORE_KEY] >= min_score]
+        if len(kept) < len(documents):
+            logger.info(f"min_score {min_score} kept {len(kept)} of {len(documents)} documents")
+        return kept
+
+    # ------------------------------------------------------------------
     # Verification
     # ------------------------------------------------------------------
 
@@ -175,8 +213,14 @@ class QueryOrchestrator:
     # Public API
     # ------------------------------------------------------------------
 
-    def run(self, query: str, history: str = "") -> dict:
-        """Execute the full query pipeline (retrieve → generate → verify).
+    def run(
+        self,
+        query: str,
+        history: str = "",
+        score_sources: bool = False,
+        min_score: float | None = None,
+    ) -> dict:
+        """Execute the full query pipeline (retrieve → score → generate → verify).
 
         Returns dict with keys: answer, sources, metadata.
         """
@@ -187,6 +231,7 @@ class QueryOrchestrator:
         documents = self._retrieve(query, metadata)
         if metrics:
             metrics.record_retrieval(time.monotonic() - start)
+        documents = self._score_and_filter(query, documents, score_sources, min_score)
 
         if not documents:
             if metrics:
@@ -214,7 +259,11 @@ class QueryOrchestrator:
         }
 
     def run_stream(
-        self, query: str, history: str = ""
+        self,
+        query: str,
+        history: str = "",
+        score_sources: bool = False,
+        min_score: float | None = None,
     ) -> tuple[list[Document] | None, Iterator[str], Callable[[], list[dict]], dict]:
         """Execute retrieval, then stream generation tokens.
 
@@ -231,6 +280,7 @@ class QueryOrchestrator:
         documents = self._retrieve(query, metadata)
         if metrics:
             metrics.record_retrieval(time.monotonic() - start)
+        documents = self._score_and_filter(query, documents, score_sources, min_score)
 
         if not documents:
             if metrics:

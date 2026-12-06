@@ -1,0 +1,15 @@
+name: history
+description: Formats structured chat history (ChatRequest.history) into the {history} slot of the qa *_history templates
+version: "1.0"
+
+input_variables:
+  - role
+  - content
+
+# One line per turn; turns are joined with `separator`, oldest first.
+turn_template: "{role}: {content}"
+separator: "\n"
+
+role_labels:
+  user: "User"
+  assistant: "Assistant"
