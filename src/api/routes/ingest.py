@@ -1,12 +1,30 @@
 import os
 import logging
 import tempfile
+from http import HTTPStatus
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
-from typing import Optional
+from typing import Optional, Union
 
 from langchain_core.documents import Document
 
-from src.api.schemas import IngestResponse, DuplicateDetectedResponse, DuplicateFile
+from src.api.contract import (
+    CODE_DUPLICATE_DOCUMENTS,
+    CODE_INGEST_FAILED,
+    CODE_INVALID_DUPLICATE_STRATEGY,
+    CODE_OK,
+    DESCRIPTION_BAD_REQUEST,
+    DESCRIPTION_INTERNAL_ERROR,
+    DESCRIPTION_INVALID_REQUEST,
+    DESCRIPTION_TOO_LARGE,
+)
+from src.api.errors import INTERNAL_ERROR_DETAIL, EngineHTTPException
+from src.api.schemas import (
+    DuplicateDetectedResponse,
+    DuplicateFile,
+    ErrorResponse,
+    IngestResponse,
+    ValidationErrorResponse,
+)
 from src.api.middleware.upload import validate_upload
 from src.api.deps import get_vectorstore_backend
 from src.config.settings import get_settings
@@ -98,7 +116,19 @@ def _load_and_split(file_path: str) -> list[Document]:
     return enrich_chunk_metadata(documents, settings.chunking.tokenizer)
 
 
-@router.post("/ingest")
+@router.post(
+    "/ingest",
+    responses={
+        HTTPStatus.OK.value: {"model": Union[IngestResponse, DuplicateDetectedResponse]},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse, "description": DESCRIPTION_BAD_REQUEST},
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE.value: {"model": ErrorResponse, "description": DESCRIPTION_TOO_LARGE},
+        HTTPStatus.UNPROCESSABLE_ENTITY.value: {
+            "model": ValidationErrorResponse,
+            "description": DESCRIPTION_INVALID_REQUEST,
+        },
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse, "description": DESCRIPTION_INTERNAL_ERROR},
+    },
+)
 async def ingest_files(
     files: list[UploadFile] = File(...),
     collection_name: Optional[str] = Form(None),
@@ -112,6 +142,21 @@ async def ingest_files(
       - "add"     — ingest alongside existing chunks (no dedup)
       - "skip"    — silently skip files that already exist
     """
+    try:
+        return await _ingest(files, collection_name, duplicate_strategy)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Ingest error: {e}", exc_info=True)
+        raise EngineHTTPException(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            detail=INTERNAL_ERROR_DETAIL,
+            code=CODE_INGEST_FAILED,
+        ) from e
+
+
+async def _ingest(files: list[UploadFile], collection_name: Optional[str], duplicate_strategy: Optional[str]):
+    """Validate the request, then ingest; every failure but a coded HTTP error becomes ``ingest_failed``."""
     settings = get_settings()
     collection = collection_name or settings.vectorstore.collection_name
     backend = get_vectorstore_backend()
@@ -119,15 +164,21 @@ async def ingest_files(
 
     _VALID_STRATEGIES = {"check", "replace", "add", "skip"}
     if strategy not in _VALID_STRATEGIES:
-        raise HTTPException(
+        raise EngineHTTPException(
             status_code=400,
             detail=f"Invalid duplicate_strategy '{duplicate_strategy}'. Must be one of: {', '.join(sorted(_VALID_STRATEGIES))}",
+            code=CODE_INVALID_DUPLICATE_STRATEGY,
         )
 
     # Validate all uploads before any backend interaction
     for file in files:
         validate_upload(file)
 
+    return await _ingest_validated(files, collection, backend, strategy, settings)
+
+
+async def _ingest_validated(files: list[UploadFile], collection: str, backend, strategy: str, settings):
+    """Ingest validated uploads with the given duplicate strategy."""
     # --- Duplicate check phase ---
     if strategy == "check":
         duplicates = []
@@ -141,6 +192,7 @@ async def ingest_files(
                 message=f"{len(duplicates)} file(s) already exist in the collection",
                 duplicates=duplicates,
                 collection_name=collection,
+                code=CODE_DUPLICATE_DOCUMENTS,
             )
         # No duplicates — fall through to normal ingest
         strategy = "add"
@@ -220,4 +272,5 @@ async def ingest_files(
         document_count=total_docs,
         collection_name=collection,
         replaced_count=replaced_chunks,
+        code=CODE_OK,
     )

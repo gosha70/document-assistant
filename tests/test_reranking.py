@@ -2,6 +2,8 @@
 
 import pytest
 from unittest.mock import MagicMock, patch
+
+import torch
 from langchain_core.documents import Document
 
 from src.rag.reranking import Reranker, NoOpReranker, CrossEncoderReranker
@@ -28,6 +30,7 @@ class TestNoOpReranker:
 class TestCrossEncoderReranker:
     def test_reranks_by_score(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         # Scores: doc0=0.1, doc1=0.9, doc2=0.5
         mock_model.predict.return_value = [0.1, 0.9, 0.5]
 
@@ -47,6 +50,7 @@ class TestCrossEncoderReranker:
 
     def test_stores_reranker_scores_in_metadata(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         mock_model.predict.return_value = [0.1, 0.9, 0.5]
 
         with patch("sentence_transformers.CrossEncoder", return_value=mock_model):
@@ -66,6 +70,7 @@ class TestCrossEncoderReranker:
 
     def test_rerank_empty_docs(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         with patch("sentence_transformers.CrossEncoder", return_value=mock_model):
             reranker = CrossEncoderReranker(model_name="test-model")
 
@@ -75,6 +80,7 @@ class TestCrossEncoderReranker:
 
     def test_rerank_fewer_than_top_k(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         mock_model.predict.return_value = [0.8]
 
         with patch("sentence_transformers.CrossEncoder", return_value=mock_model):
@@ -86,12 +92,14 @@ class TestCrossEncoderReranker:
 
     def test_model_name_property(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         with patch("sentence_transformers.CrossEncoder", return_value=mock_model):
             reranker = CrossEncoderReranker(model_name="cross-encoder/ms-marco-MiniLM-L-6-v2")
         assert reranker.model_name == "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     def test_implements_reranker(self):
         mock_model = MagicMock()
+        mock_model.activation_fn = torch.nn.Identity()  # CrossEncoder always has one
         with patch("sentence_transformers.CrossEncoder", return_value=mock_model):
             reranker = CrossEncoderReranker(model_name="test")
         assert isinstance(reranker, Reranker)

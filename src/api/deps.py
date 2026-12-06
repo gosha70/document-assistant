@@ -21,6 +21,7 @@ _backend: Optional[VectorStoreBackend] = None
 _llm: Any = None
 _reranker: Optional[Reranker] = None
 _embedding: Optional[EmbeddingAdapter] = None
+_startup_complete = False
 
 
 def set_vectorstore_backend(backend: VectorStoreBackend) -> None:
@@ -45,6 +46,21 @@ def set_reranker(reranker: Optional[Reranker]) -> None:
     """Set the reranker instance (called during app startup). None means disabled."""
     global _reranker
     _reranker = reranker
+
+
+def reranker_can_score() -> bool:
+    """Whether the configured reranker computes relevance (False when reranking is disabled)."""
+    return _reranker is not None and _reranker.can_score
+
+
+def set_startup_complete(complete: bool) -> None:
+    """Mark application startup as finished (or, at shutdown, no longer serving)."""
+    global _startup_complete
+    _startup_complete = complete
+
+
+def is_startup_complete() -> bool:
+    return _startup_complete
 
 
 def set_embedding(embedding: EmbeddingAdapter) -> None:
@@ -85,13 +101,14 @@ def get_orchestrator(
     collection_name: Optional[str] = None,
     template_type: str = "generic",
     use_history: bool = False,
+    top_k: Optional[int] = None,
 ) -> QueryOrchestrator:
     if _llm is None:
         raise RuntimeError("LLM not initialised. Call set_llm() at startup.")
     if _embedding is None:
         raise RuntimeError("Embedding not initialised. Call set_embedding() at startup.")
     settings = get_settings()
-    retriever = get_retriever(collection_name)
+    retriever = get_retriever(collection_name, k=top_k)
     generator = get_generator(template_type, use_history)
     return QueryOrchestrator(
         retriever=retriever,

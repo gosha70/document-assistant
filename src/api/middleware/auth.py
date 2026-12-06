@@ -8,7 +8,7 @@ from src.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 # Public routes that never require auth
-PUBLIC_PATHS = {"/health", "/status", "/docs", "/openapi.json", "/redoc"}
+PUBLIC_PATHS = {"/health", "/ready", "/status", "/docs", "/openapi.json", "/redoc"}
 
 # Routes that require at least user-level auth
 USER_PATH_PREFIXES = ("/chat", "/ingest")
@@ -21,7 +21,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     """Role-based auth middleware.
 
     When auth is enabled:
-      - Public paths (/health, /status) are always open
+      - Public paths (/health, /ready, /status) are always open
       - /chat, /ingest require a valid user or admin token
       - /admin/* requires a valid admin token
       - All other paths require at least a user token

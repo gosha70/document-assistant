@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 _CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "config"
@@ -39,6 +39,16 @@ class RerankerSettings(BaseModel):
     enabled: bool
     model_name: str
     top_k: int
+
+
+class RetrievalSettings(BaseModel):
+    max_top_k: int = Field(ge=1)
+    min_score: Optional[float] = Field(ge=0.0, le=1.0)
+
+
+class HistorySettings(BaseModel):
+    max_turns: int = Field(ge=0)
+    max_chars: int = Field(ge=0)
 
 
 class ContextualChunkSettings(BaseModel):
@@ -162,6 +172,8 @@ class Settings(BaseModel):
     app: AppSettings
     embedding: EmbeddingSettings
     reranker: RerankerSettings
+    retrieval: RetrievalSettings
+    history: HistorySettings
     chunking: ChunkingSettings
     model: ModelSettings
     llm: LLMSettings
