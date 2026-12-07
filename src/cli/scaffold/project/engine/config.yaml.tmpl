@@ -1,0 +1,9 @@
+# Engine (document-assistant) configuration for ${name}. The engine reads it through
+# DOT_CONFIG_PATH and deep-merges it over its own config/defaults.yaml, so only overrides go
+# here. All RAG settings live on this side: models, vector store, chunking, retrieval
+# defaults (retrieval.*), history limits (history.*). Secrets never go in this file.
+
+llm:
+${engine_llm}
+vectorstore:
+${engine_vectorstore}

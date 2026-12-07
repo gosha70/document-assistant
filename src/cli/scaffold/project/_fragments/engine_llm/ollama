@@ -1,0 +1,4 @@
+  backend: "ollama"
+  model: "llama3.2"
+  # Ollama runs on the Docker host (README, "LLM").
+  base_url: "http://host.docker.internal:11434/v1"

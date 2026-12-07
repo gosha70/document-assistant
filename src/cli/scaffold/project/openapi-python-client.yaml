@@ -1,0 +1,4 @@
+# Pinned openapi-python-client config for regenerating client/ from openapi.json (README,
+# "Regenerating the client"). Keep it unchanged so the client matches the shipped one.
+project_name_override: rag-service-client
+package_name_override: rag_service_client

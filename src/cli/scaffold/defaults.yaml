@@ -1,0 +1,30 @@
+# Defaults for `document-assistant scaffold` (package data; not Python constants, spec R3.1).
+
+# Option defaults.
+vector_store: qdrant
+llm: openai
+vector_stores: [qdrant, chroma]
+llms: [openai, ollama]
+
+engine:
+  # Repository the generated compose file builds the engine from.
+  repo_url: "https://github.com/gosha70/document-assistant.git"
+  # Default --engine-ref: a release tag that carries engine contract version >= min_contract_version.
+  default_ref: "v1.1.0"
+  # Minimum engine ENGINE_CONTRACT_VERSION the templates need (checked by the gateway's /ready).
+  min_contract_version: 1
+
+git:
+  # Every git call (ls-remote, init, fetch) is killed after this many seconds.
+  timeout_seconds: 60
+
+# Option-dependent template blocks: ${placeholder} → project/_fragments/<placeholder>/<value of option>.
+fragments:
+  engine_llm: llm
+  engine_vectorstore: vector_store
+  compose_engine_env: llm
+  compose_engine_extra: llm
+  compose_engine_depends: vector_store
+  compose_store_service: vector_store
+  compose_store_volume: vector_store
+  env_example: llm

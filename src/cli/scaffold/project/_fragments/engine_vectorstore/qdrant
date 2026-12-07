@@ -1,0 +1,2 @@
+  backend: "qdrant"
+  qdrant_url: "http://qdrant:6333"

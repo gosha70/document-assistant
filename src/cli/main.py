@@ -41,7 +41,11 @@ def main(argv: Sequence[str] | None = None, commands: Sequence[Subcommand] | Non
     With no subcommand, prints help to stderr and returns :data:`EXIT_USAGE`.
     ``commands`` defaults to the registered subcommands (tests pass their own).
     """
-    parser = build_parser(REGISTRY.commands() if commands is None else commands)
+    if commands is None:
+        import src.cli.commands  # noqa: F401 - registers the subcommands (imported here: they import this module)
+
+        commands = REGISTRY.commands()
+    parser = build_parser(commands)
     args = parser.parse_args(argv)
     handler = getattr(args, "handler", None)
     if handler is None:

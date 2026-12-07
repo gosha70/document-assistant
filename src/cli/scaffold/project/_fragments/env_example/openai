@@ -1,0 +1,2 @@
+# The engine reads OPENAI_API_KEY (it never reaches the gateway). Copy to .env and fill in.
+OPENAI_API_KEY=
