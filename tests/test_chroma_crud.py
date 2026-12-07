@@ -395,3 +395,28 @@ class TestLegacyChroma05Migration:
         docs = [Document(page_content="new doc", metadata={"source": "x.txt"})]
         with pytest.raises(ValueError, match="no embedding provenance"):
             backend.store(docs, collection_name="legacy_test_col")
+
+
+class TestFirstStoreHybridSearch:
+    """Regression: the first store into a fresh collection must not duplicate BM25 entries."""
+
+    def test_hybrid_search_after_the_first_store(self, tmp_dir):
+        mock_emb = MagicMock()
+        mock_emb.model_name = "test"
+        lc_emb = MagicMock()
+        lc_emb.embed_documents.side_effect = lambda texts: [[float(len(t) % 7) + 1.0, 1.0, 0.5] for t in texts]
+        lc_emb.embed_query.side_effect = lambda text: [1.0, 1.0, 0.5]
+        mock_emb.get_langchain_embeddings.return_value = lc_emb
+        backend = ChromaBackend(
+            embedding=mock_emb,
+            persist_directory=tmp_dir,
+            hybrid_settings={"enabled": True, "rrf_k": 60},
+        )
+        docs = [
+            Document(page_content="the scaffold command generates a service", metadata={"source": "a.md"}),
+            Document(page_content="ingest jobs run asynchronously", metadata={"source": "a.md"}),
+        ]
+        backend.store(docs, "fresh")
+        assert backend._bm25_indexes["fresh"].size == backend.count("fresh") == 2
+        results = backend.hybrid_search("scaffold service jobs", "fresh", k=4)
+        assert results and len({doc.metadata["id"] for doc in results}) == len(results)

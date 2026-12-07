@@ -21,7 +21,9 @@ examples/curl.sh            # upload the sample document, poll the job, ask ques
 ```
 
 `GET /ready` returns 200 once the engine reaches the vector store and reports a compatible
-engine contract. The first start downloads the engine's models, so it takes a while.
+engine contract. If port 8080 is taken, set `SERVICE_PORT` in `.env`, then use that port here
+and pass `http://localhost:<port>` to `examples/curl.sh`, which stops with a non-zero exit on
+the first failed request. The first start downloads the engine's models, so it takes a while.
 
 ## Engine provenance
 

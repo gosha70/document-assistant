@@ -19,7 +19,8 @@ ${compose_engine_extra}${compose_engine_depends}${compose_store_service}
     environment:
       ENGINE_URL: "http://engine:8000"
     ports:
-      - "8080:8080"
+      # Host port: set SERVICE_PORT in .env when 8080 is taken.
+      - "$${SERVICE_PORT:-8080}:8080"
     depends_on:
       - engine
     # Exactly one replica: ingest jobs are kept in memory in this process (README, "Scaling").

@@ -66,3 +66,39 @@ class TestBM25Index:
         pkl_path = os.path.join(tmp_dir, "nonexistent.pkl")
         idx = BM25Index.load(pkl_path)
         assert idx.size == 0
+
+
+class TestUniqueIds:
+    """Each id appears once: Chroma rejects a lookup with repeated ids (DuplicateIDError)."""
+
+    def test_adding_an_existing_id_replaces_its_text(self):
+        idx = BM25Index()
+        idx.add(["d1", "d2"], ["old text", "lazy dog"])
+        idx.add(["d1", "d3"], ["quick fox", "quick fox jumps"])
+        assert idx.size == 3
+        assert [doc_id for doc_id, _ in idx.search("quick fox", k=10)].count("d1") == 1
+        assert dict(zip(idx._doc_ids, idx._doc_texts))["d1"] == "quick fox"
+
+    def test_rebuild_then_add_of_the_same_ids_does_not_duplicate(self):
+        """The first-store sequence: rebuild from Chroma (already holding the chunks), then add them."""
+        idx = BM25Index()
+        idx.rebuild(["c1", "c2"], ["alpha", "beta"])
+        idx.add(["c1", "c2"], ["alpha", "beta"])
+        assert idx.size == 2
+        hits = [doc_id for doc_id, _ in idx.search("alpha beta", k=10)]
+        assert sorted(hits) == ["c1", "c2"]
+
+    def test_rebuild_drops_duplicates_keeping_the_last_text(self):
+        idx = BM25Index()
+        idx.rebuild(["x", "y", "x"], ["first", "middle", "last"])
+        assert idx._doc_ids == ["x", "y"] and idx._doc_texts == ["last", "middle"]
+
+    def test_loading_a_file_with_duplicates_repairs_it(self, tmp_dir):
+        import pickle
+
+        path = os.path.join(tmp_dir, "bm25.pkl")
+        with open(path, "wb") as f:
+            pickle.dump({"doc_ids": ["a", "b", "a", "b"], "doc_texts": ["one", "two", "one", "two"]}, f)
+        idx = BM25Index.load(path)
+        assert idx.size == 2
+        assert sorted(doc_id for doc_id, _ in idx.search("one two", k=10)) == ["a", "b"]

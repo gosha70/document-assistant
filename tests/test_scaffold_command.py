@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import http.server
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import zipfile
 from pathlib import Path
 
@@ -67,7 +70,10 @@ def test_every_combination_renders_completely(vector_store, llm):
     for rel, content in files.items():
         if rel.endswith((".md", ".yml", ".yaml", ".toml", ".example")):
             text = content.decode()
-            leftovers = [line for line in text.splitlines() if "${" in line and "OPENAI_API_KEY" not in line]
+            compose_variables = ("OPENAI_API_KEY", "SERVICE_PORT")  # interpolated by docker compose
+            leftovers = [
+                line for line in text.splitlines() if "${" in line and not any(v in line for v in compose_variables)
+            ]
             assert leftovers == [], (rel, leftovers)
 
 
@@ -90,6 +96,8 @@ def test_rendered_configs_match_the_options(vector_store, llm):
     assert ("OPENAI_API_KEY" in files[".env.example"].decode()) is (llm == "openai")
     assert "OPENAI_API_KEY" not in json.dumps(compose["services"]["service"])  # the gateway never holds LLM secrets
     assert compose["services"]["service"].get("deploy") is None  # one replica
+    assert compose["services"]["service"]["ports"] == ["${SERVICE_PORT:-8080}:8080"]
+    assert "SERVICE_PORT" in files[".env.example"].decode()
 
 
 def test_rendering_is_deterministic():
@@ -283,3 +291,74 @@ def test_os_clutter_is_never_rendered(tmp_path, monkeypatch):
     (project / "examples" / "__pycache__" / "x.pyc").write_bytes(b"\x00")
     monkeypatch.setattr(render_module, "PROJECT_DIR", project)
     assert sorted(render_module.render_project({"name": "svc"}, {})) == ["README.md", "examples/curl.sh"]
+
+
+# -- the generated project's runtime files -----------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker CLI")
+@pytest.mark.parametrize("port, expected", [(None, "8080"), ("18099", "18099")])
+def test_compose_publishes_the_configured_host_port(tmp_path, port, expected):
+    target = tmp_path / "svc"
+    for rel, content in render().items():
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        (target / rel).write_bytes(content)
+    env = {k: v for k, v in os.environ.items() if k != "SERVICE_PORT"}
+    env["OPENAI_API_KEY"] = "test-placeholder"
+    if port is not None:
+        env["SERVICE_PORT"] = port
+    result = subprocess.run(
+        ["docker", "compose", "config", "--format", "json"], cwd=target, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    (published,) = json.loads(result.stdout)["services"]["service"]["ports"]
+    assert (published["published"], published["target"]) == (expected, 8080)
+
+
+class _StubGateway(http.server.BaseHTTPRequestHandler):
+    """Answers like the gateway, except that /query fails with a 502."""
+
+    def _json(self, status: int, body: dict) -> None:
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        if self.path.startswith("/ingest/"):
+            self._json(200, {"status": "succeeded"})
+        else:
+            self._json(200, {"status": "ready"})
+
+    def do_POST(self):  # noqa: N802 - http.server API
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/ingest":
+            self._json(202, {"job_id": "a" * 32, "status": "queued"})
+        else:
+            self._json(502, {"code": "engine_error", "message": "The RAG engine failed.", "request_id": "r"})
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("curl") is None, reason="needs bash and curl")
+def test_curl_example_stops_on_a_failed_request(tmp_path):
+    target = tmp_path / "svc"
+    for rel, content in render().items():
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        (target / rel).write_bytes(content)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StubGateway)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        result = subprocess.run(
+            ["bash", "examples/curl.sh", url], cwd=target, capture_output=True, text=True, timeout=60
+        )
+    finally:
+        server.shutdown()
+    assert result.returncode != 0
+    assert "succeeded" in result.stdout and "engine_error" in result.stdout  # the error body is still shown
+    assert "== POST /query/stream" not in result.stdout  # stopped at the failed request

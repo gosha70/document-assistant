@@ -15,8 +15,16 @@ from src.rag.sparse import BM25SparseEncoder
 logger = logging.getLogger(__name__)
 
 
+def _unique(ids: list[str], texts: list[str]) -> tuple[list[str], list[str]]:
+    """Each id once, at its first position, with its last text."""
+    latest: dict[str, str] = {}
+    for doc_id, text in zip(ids, texts):
+        latest[doc_id] = text
+    return list(latest), list(latest.values())
+
+
 class BM25Index:
-    """BM25 side-index keyed by Chroma document ID."""
+    """BM25 side-index keyed by Chroma document ID; each id appears at most once."""
 
     def __init__(self, persist_path: Optional[str] = None):
         self._persist_path = persist_path
@@ -30,9 +38,20 @@ class BM25Index:
         return len(self._doc_ids)
 
     def add(self, ids: list[str], texts: list[str]) -> None:
-        """Add documents to the index. Rebuilds BM25 model."""
-        self._doc_ids.extend(ids)
-        self._doc_texts.extend(texts)
+        """Add documents to the index, or replace the text of ids it already holds. Rebuilds BM25 model.
+
+        Upsert, never append: Chroma rejects a lookup with repeated ids, so an id must appear
+        at most once (a first store can rebuild the index from Chroma *after* the new chunks
+        were written there, and then add the same ids again).
+        """
+        position = {doc_id: index for index, doc_id in enumerate(self._doc_ids)}
+        for doc_id, text in zip(ids, texts):
+            if doc_id in position:
+                self._doc_texts[position[doc_id]] = text
+            else:
+                position[doc_id] = len(self._doc_ids)
+                self._doc_ids.append(doc_id)
+                self._doc_texts.append(text)
         self._rebuild_model()
 
     def search(self, query: str, k: int = 10) -> list[tuple[str, float]]:
@@ -76,8 +95,8 @@ class BM25Index:
         if path.exists():
             with open(path, "rb") as f:
                 data = pickle.load(f)  # nosec B301
-            idx._doc_ids = data.get("doc_ids", [])
-            idx._doc_texts = data.get("doc_texts", [])
+            # Files written before ids were unique may hold duplicates: keep the last text.
+            idx._doc_ids, idx._doc_texts = _unique(data.get("doc_ids", []), data.get("doc_texts", []))
             if idx._doc_ids:
                 idx._rebuild_model()
             logger.debug(f"BM25 index loaded ({len(idx._doc_ids)} docs) from {persist_path}")
@@ -85,8 +104,7 @@ class BM25Index:
 
     def rebuild(self, ids: list[str], texts: list[str]) -> None:
         """Rebuild from external data (e.g., Chroma collection contents)."""
-        self._doc_ids = list(ids)
-        self._doc_texts = list(texts)
+        self._doc_ids, self._doc_texts = _unique(ids, texts)
         self._rebuild_model()
         logger.info(f"BM25 index rebuilt with {len(self._doc_ids)} documents")
 
