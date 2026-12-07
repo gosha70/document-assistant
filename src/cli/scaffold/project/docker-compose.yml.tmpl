@@ -1,0 +1,29 @@
+# ${name}: the document-assistant engine at a pinned commit, the ${vector_store} vector store,
+# and the gateway. The engine is built from ${resolved_sha} (${requested_ref}), never a branch.
+name: ${name}
+
+services:
+  engine:
+    build:
+      context: ${engine_repo_url}#${resolved_sha}
+    environment:
+      DOT_CONFIG_PATH: /etc/rag-engine/config.yaml
+${compose_engine_env}
+    volumes:
+      - ./engine/config.yaml:/etc/rag-engine/config.yaml:ro
+      # The engine user's home: model cache and, with Chroma, the vector store.
+      - engine-home:/home/appuser
+${compose_engine_extra}${compose_engine_depends}${compose_store_service}
+  service:
+    build: .
+    environment:
+      ENGINE_URL: "http://engine:8000"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - engine
+    # Exactly one replica: ingest jobs are kept in memory in this process (README, "Scaling").
+
+volumes:
+  engine-home:
+${compose_store_volume}

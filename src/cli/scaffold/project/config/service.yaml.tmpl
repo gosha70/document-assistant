@@ -1,0 +1,53 @@
+# Gateway configuration for ${name}. The gateway owns only these settings; all RAG settings
+# (models, vector store, retrieval defaults) belong to the engine (engine/config.yaml).
+# Any value can be overridden with an environment variable <SECTION>_<KEY>, e.g. ENGINE_URL.
+
+engine:
+  url: "http://engine:8000"
+  # Bearer token for the engine's auth (auth.enabled in engine/config.yaml); never commit a real one.
+  token: null
+  connect_timeout_seconds: 5
+  # Read timeout for /query and /query/stream calls to the engine.
+  timeout_seconds: 120
+  ready_timeout_seconds: 5
+  # Recorded at scaffold time: the engine contract version these templates need.
+  min_contract_version: ${min_contract_version}
+
+citations:
+  # Snippet length in sources[], cut on a word boundary with an ellipsis.
+  snippet_chars: 300
+
+ingest:
+  # Created by the Dockerfile, owned by the app user, mode 0700. Process runs override it with
+  # INGEST_SPOOL_DIR pointing at a fresh temporary directory.
+  spool_dir: "/var/lib/rag-service/spool"
+  allowed_extensions: [csv, html, json, md, pdf, txt, xml, yaml]
+  max_request_bytes: 104857600   # 100 MiB on the wire
+  max_part_header_bytes: 4096
+  max_field_bytes: 64
+  max_files_per_job: 20
+  max_file_bytes: 52428800       # 50 MiB
+  max_job_bytes: 104857600       # 100 MiB of file content
+  upload_idle_seconds: 30
+  upload_deadline_seconds: 600
+  max_pending_jobs: 8
+  retry_after_seconds: 30
+  workers: 1
+  engine_timeout_seconds: 900
+  retention_seconds: 3600
+  max_finished_jobs: 100
+  shutdown_grace_seconds: 20
+
+audit:
+  # "stdout" or a file path (created with mode 0600).
+  destination: "stdout"
+  # Question and answer text are not logged unless this is true.
+  include_text: false
+  queue_size: 10000
+  max_bytes: 10485760
+  backup_count: 5
+  shutdown_drain_seconds: 5
+  warn_interval_seconds: 60
+
+logging:
+  level: "INFO"

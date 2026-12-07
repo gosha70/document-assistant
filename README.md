@@ -153,6 +153,31 @@ curl -X POST http://127.0.0.1:8000/chat \
 
 ---
 
+## Scaffold a Deployable Service
+
+`document-assistant scaffold` generates a separate project that you own: a small FastAPI
+gateway over this engine's HTTP API, with a committed OpenAPI schema, a Python client
+generated from it, a Dockerfile, a docker compose file (engine + vector store + gateway),
+curl examples, tests and a README explaining every choice.
+
+```bash
+poetry run document-assistant scaffold my-rag-service \
+  --vector-store qdrant --llm openai --engine-ref main --out ./my-rag-service
+cd my-rag-service && cp .env.example .env && docker compose up --build
+```
+
+- `--vector-store qdrant|chroma`, `--llm openai|ollama`.
+- `--engine-ref` takes a tag, a branch or a full commit SHA. The scaffolder resolves it to a commit
+  SHA now, and the compose file builds that SHA, never the branch. The resolution is recorded in
+  the project's `scaffold.json`.
+- `--force` writes into a non-empty directory: only the scaffold's own files are written, and
+  nothing else is deleted.
+
+The generated project's README covers the API, ingest jobs, the audit log and how to change each
+choice.
+
+---
+
 ## Configuration Reference
 
 Configuration is YAML-based. The application loads `config/defaults.yaml` and deep-merges `config/local.yaml` (if present) on top. Override the config path with `DOT_CONFIG_PATH=/path/to/config.yaml`.

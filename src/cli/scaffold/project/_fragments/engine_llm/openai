@@ -1,0 +1,3 @@
+  backend: "openai"
+  model: "gpt-4o-mini"
+  # The API key comes from OPENAI_API_KEY in the engine container environment (.env).

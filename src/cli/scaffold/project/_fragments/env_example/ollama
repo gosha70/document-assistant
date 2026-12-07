@@ -1,0 +1,1 @@
+# Ollama needs no secret. Start it on the Docker host and pull the model: ollama pull llama3.2

@@ -1,0 +1,2 @@
+  backend: "chroma"
+  persist_directory: "/home/appuser/chroma"
