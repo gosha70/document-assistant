@@ -176,6 +176,20 @@ cd my-rag-service && cp .env.example .env && docker compose up --build
 The generated project's README covers the API, ingest jobs, the audit log and how to change each
 choice.
 
+Prove a generated project end to end with `--smoke`. It runs from this source checkout and starts
+three local processes: a deterministic stub LLM, the engine with small models, and the generated
+gateway. It then ingests the bundled sample corpus through the generated client and asserts a cited
+answer from `/query` and `/query/stream`. Every process is stopped afterwards, and the exit code is
+non-zero on any failure:
+
+```bash
+poetry run document-assistant scaffold my-rag-service --out ./my-rag-service --smoke
+```
+
+If `--out` already holds a scaffold, `--smoke` tests it as it is (pass `--force` to rewrite it
+first). The `Scaffold smoke` workflow runs this on every pull request, and `Scaffold compose`
+runs the same check nightly against `docker compose up`.
+
 ---
 
 ## Configuration Reference

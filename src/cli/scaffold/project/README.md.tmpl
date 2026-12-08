@@ -187,5 +187,11 @@ pytest tests/test_openapi.py     # fails if openapi.json and the app disagree
 ```bash
 pip install -e '.[dev]' ./client
 pytest                                    # gateway tests against a fake engine
-RAG_SERVICE_URL=http://localhost:8080 pytest tests/test_smoke.py   # against a running stack
+python smoke.py http://localhost:8080     # end-to-end check against a running stack
 ```
+
+`smoke.py` waits for `/ready`, uploads `examples/sample-corpus/`, waits for the job, and checks
+that `/query` and `/query/stream` return a cited answer. It exits non-zero on any failure.
+`RAG_SERVICE_URL=http://localhost:8080 pytest tests/test_smoke.py` runs the same check under
+pytest. From a document-assistant checkout, `document-assistant scaffold <name> --out <dir>
+--smoke` runs it against a stub LLM and the engine, with no Docker needed.

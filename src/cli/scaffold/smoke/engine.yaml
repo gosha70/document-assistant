@@ -1,0 +1,28 @@
+# Engine overrides for `scaffold --smoke` (deep-merged over config/defaults.yaml through
+# DOT_CONFIG_PATH). Small models keep the run quick; the LLM is the deterministic stub.
+# The runner fills in the per-run values marked "runner".
+
+embedding:
+  type: "huggingface"
+  model_name: "sentence-transformers/all-MiniLM-L6-v2"
+
+reranker:
+  enabled: true
+  model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+llm:
+  backend: "openai"
+  model: "smoke-stub"
+  api_key: "smoke-test-placeholder"
+  base_url: null          # runner: http://127.0.0.1:<stub port>/v1
+
+vectorstore:
+  backend: "chroma"
+  collection_name: "SCAFFOLD_SMOKE"
+  persist_directory: null # runner: a fresh temporary directory
+
+telemetry:
+  enabled: false
+
+reporting:
+  enabled: false

@@ -45,6 +45,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--force", action="store_true", help="write into a non-empty directory (only the scaffold's own files)"
     )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="then prove the project end to end: start a stub LLM, the engine and the gateway, ingest the "
+        "sample corpus and assert a cited answer (an existing scaffold in --out is tested as it is, "
+        "unless --force)",
+    )
 
 
 def _record(args: argparse.Namespace, ref: ResolvedRef, repo_url: str) -> dict[str, Any]:
@@ -79,6 +86,29 @@ def handler(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     defaults = load_defaults()
     target: Path = args.out if args.out is not None else Path(args.name)
+    if args.smoke and (target / SCAFFOLD_RECORD).is_file() and not args.force:
+        print(f"Smoke-testing the existing scaffold in {target} (pass --force to rewrite it first)")
+        return _smoke(target, defaults)
+    code = _scaffold(args, target, defaults)
+    if code != 0 or not args.smoke:
+        return code
+    return _smoke(target, defaults)
+
+
+def _smoke(target: Path, defaults: dict[str, Any]) -> int:
+    from src.cli.scaffold.smoke.runner import SmokeError, run_smoke
+
+    try:
+        return run_smoke(target, defaults["smoke"])
+    except SmokeError as e:
+        print(f"scaffold: error: {e}", file=sys.stderr)
+        return EXIT_FAILURE
+    except KeyboardInterrupt:
+        print("scaffold: smoke interrupted; its processes were stopped", file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+def _scaffold(args: argparse.Namespace, target: Path, defaults: dict[str, Any]) -> int:
     try:
         ref = resolve_ref(
             defaults["engine"]["repo_url"],
