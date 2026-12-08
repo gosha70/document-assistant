@@ -44,6 +44,28 @@ def test_stub_answers_deterministically(messages, expected):
     assert answer_for(messages) == expected
 
 
+def test_stub_context_ends_at_an_indented_user_line():
+    prompt = "Context: First fact here. Second.\n   User: question?"
+    assert answer_for([{"role": "user", "content": prompt}]) == ANSWER_PREFIX + "First fact here."
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Context:" + " a" * 200_000,  # no sentence end, no User line
+        "Context:" + "a" * 400_000,
+        "Context:" + "\n" * 200_000 + "x",
+        "a." * 200_000,
+    ],
+)
+def test_stub_parsing_is_linear_on_pathological_prompts(prompt):
+    """The prompt is caller-supplied: parsing must not backtrack (CodeQL py/polynomial-redos)."""
+    started = time.monotonic()
+    answer = answer_for([{"role": "user", "content": prompt}])
+    assert time.monotonic() - started < 1.0
+    assert answer.startswith(ANSWER_PREFIX)
+
+
 @pytest.fixture
 def stub_url():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

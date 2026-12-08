@@ -22,8 +22,31 @@ from typing import Any
 MODEL = "smoke-stub"
 ANSWER_PREFIX = "Smoke test answer: "
 FALLBACK_CHARS = 160
-_CONTEXT_RE = re.compile(r"Context:\s*(.+?)(?:\n\s*User:|\Z)", re.DOTALL)
-_SENTENCE_RE = re.compile(r"(.+?[.!?])(\s|$)", re.DOTALL)
+CONTEXT_MARKER = "Context:"
+USER_MARKER = "User:"
+SENTENCE_ENDS = ".!?"
+
+
+def _context(text: str) -> str:
+    """The text after ``Context:`` up to the first line that starts with ``User:`` (linear scan;
+    the prompt is caller-supplied, so no backtracking regex is used)."""
+    start = text.find(CONTEXT_MARKER)
+    if start < 0:
+        return text
+    kept = []
+    for index, line in enumerate(text[start + len(CONTEXT_MARKER) :].split("\n")):
+        if index > 0 and line.lstrip().startswith(USER_MARKER):
+            break
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _first_sentence(text: str) -> str:
+    """Up to the first ``.``, ``!`` or ``?`` followed by whitespace or the end; else a prefix."""
+    for index, char in enumerate(text):
+        if char in SENTENCE_ENDS and (index + 1 == len(text) or text[index + 1].isspace()):
+            return text[: index + 1]
+    return text[:FALLBACK_CHARS]
 
 
 def answer_for(messages: list[dict[str, Any]]) -> str:
@@ -34,10 +57,7 @@ def answer_for(messages: list[dict[str, Any]]) -> str:
         if isinstance(content, str) and content.strip():
             text = content
             break
-    context = _CONTEXT_RE.search(text)
-    source = " ".join((context.group(1) if context else text).split())
-    sentence = _SENTENCE_RE.match(source)
-    excerpt = sentence.group(1) if sentence else source[:FALLBACK_CHARS]
+    excerpt = _first_sentence(" ".join(_context(text).split()))
     return ANSWER_PREFIX + (excerpt or "no context was provided.")
 
 
