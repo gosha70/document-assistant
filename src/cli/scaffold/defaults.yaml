@@ -28,3 +28,11 @@ fragments:
   compose_store_service: vector_store
   compose_store_volume: vector_store
   env_example: llm
+
+# `scaffold --smoke` (spec R5.1). Hard timeouts, in seconds.
+smoke:
+  # First start downloads the small models; later runs use the cache.
+  ready_timeout_seconds: 900
+  job_timeout_seconds: 600
+  stop_timeout_seconds: 15
+  log_tail_lines: 40

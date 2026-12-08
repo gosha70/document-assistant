@@ -248,6 +248,9 @@ def test_wheel_contains_the_scaffold_package_data(tmp_path):
     project = "src/cli/scaffold/project/"
     for rel in (
         "src/cli/scaffold/defaults.yaml",
+        "src/cli/scaffold/smoke/engine.yaml",
+        "src/cli/scaffold/smoke/stub_llm.py",
+        project + "smoke.py",
         project + ".env.example.tmpl",
         project + "openapi.json",
         project + "client/rag_service_client/client.py",

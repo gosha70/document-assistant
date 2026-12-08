@@ -46,6 +46,7 @@ class FakeEngine:
         self.status_body: dict[str, Any] = {"contract_version": 1, "llm_model": "fake-llm"}
         self.chat_status = 200
         self.chat_headers: dict[str, str] = {}
+        self.chat_delay = 0.0
         self.chat_body: Any = {"answer": "The scaffold generates a service.", "sources": [SOURCE], "metadata": {}}
         self.stream_status = 200
         self.stream_body: Any = None
@@ -88,6 +89,8 @@ class FakeEngine:
         @app.post("/chat")
         async def chat(request: Request) -> Response:
             self._record(request, json=await request.json())
+            if self.chat_delay:
+                await asyncio.sleep(self.chat_delay)
             return JSONResponse(self.chat_body, status_code=self.chat_status, headers=self.chat_headers)
 
         @app.post("/chat/stream")

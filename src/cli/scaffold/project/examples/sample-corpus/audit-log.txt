@@ -1,0 +1,5 @@
+Audit log
+
+Every generation writes one JSON line to the audit log: the request id, the client id, the
+model that answered, the outcome and the ids of the cited sources. Question and answer text are
+only logged when audit.include_text is true.
