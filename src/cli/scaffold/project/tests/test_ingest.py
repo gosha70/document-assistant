@@ -638,3 +638,96 @@ def test_finished_jobs_are_evicted_without_polling(tmp_path, engine):
             post(client, body(file_part(name)))
         store = jobs_of(client)
         wait_for(lambda: all(job.status in TERMINAL for job in store._jobs.values()) and len(store._jobs) == 1)
+
+
+def _slow_write(delay: float, finished: list[float]):
+    real = upload_module.os.write
+
+    def write(fd, data):
+        time.sleep(delay)  # a slow disk, in the worker thread
+        written = real(fd, data)
+        finished.append(time.monotonic())
+        return written
+
+    return write
+
+
+def test_spooled_writes_do_not_block_the_event_loop(tmp_path, engine, monkeypatch):
+    """Every spooled-file write runs in a worker thread, never on the event loop's thread."""
+    settings = bounded(tmp_path, upload_idle_seconds=30)
+    real = upload_module.os.write
+    writer_threads: list[threading.Thread] = []
+
+    def recording_write(fd, data):
+        writer_threads.append(threading.current_thread())
+        return real(fd, data)
+
+    monkeypatch.setattr(upload_module, "_os_write", recording_write)
+
+    async def scenario():
+        loop_thread = threading.current_thread()
+        async with in_process(settings, engine) as (client, state):
+            payload = chunked(body(file_part(content=b"x" * 2000)), size=200)
+            assert (
+                await client.post("/ingest", content=payload, headers={"content-type": CONTENT_TYPE})
+            ).status_code == 202
+        return loop_thread
+
+    loop_thread = asyncio.run(scenario())
+    assert writer_threads and all(thread is not loop_thread for thread in writer_threads)
+
+
+def test_a_cancelled_upload_waits_for_its_write_before_cleanup(tmp_path, engine, monkeypatch):
+    settings = bounded(tmp_path, upload_idle_seconds=30)
+    finished: list[float] = []
+    removed: list[float] = []
+    monkeypatch.setattr(upload_module, "_os_write", _slow_write(0.4, finished))
+    real_rmtree = upload_module.shutil.rmtree
+
+    def recording_rmtree(path, *args, **kwargs):
+        removed.append(time.monotonic())
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(upload_module.shutil, "rmtree", recording_rmtree)
+
+    async def scenario():
+        app = create_app(settings, engine_transport=engine.transport())
+        async with app.router.lifespan_context(app):
+            data = body(file_part(content=b"x" * 64))
+            sent = {"done": False}
+
+            async def receive():
+                if not sent["done"]:
+                    sent["done"] = True
+                    return {"type": "http.request", "body": data, "more_body": False}
+                await asyncio.sleep(3600)
+
+            async def send(message):
+                pass
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/ingest",
+                "raw_path": b"/ingest",
+                "query_string": b"",
+                "root_path": "",
+                "headers": [(b"content-type", CONTENT_TYPE.encode())],
+                "client": ("test", 1),
+                "server": ("test", 80),
+            }
+            request = asyncio.ensure_future(app(scope, receive, send))
+            await asyncio.sleep(0.1)  # inside the slow write
+            request.cancel()
+            try:
+                await request
+            except asyncio.CancelledError:
+                pass
+            assert finished and removed, (finished, removed)
+            assert removed[0] >= finished[0], "the admission directory was removed while its file was being written"
+            assert_state_clean(app.state.gateway, settings)
+
+    asyncio.run(scenario())
