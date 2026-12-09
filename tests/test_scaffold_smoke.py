@@ -260,3 +260,9 @@ def test_smoke_flag_is_parsed():
     parser = argparse.ArgumentParser()
     command.add_arguments(parser)
     assert parser.parse_args(["svc", "--smoke"]).smoke is True and parser.parse_args(["svc"]).smoke is False
+
+
+def test_smoke_settings_cover_every_timeout_the_runner_uses():
+    settings = command.load_defaults()["smoke"]
+    for key in ("ready_timeout_seconds", "stub_ready_timeout_seconds", "job_timeout_seconds", "stop_timeout_seconds"):
+        assert settings[key] > 0, key

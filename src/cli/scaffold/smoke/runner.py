@@ -158,17 +158,21 @@ def run_smoke(project: Path, settings: dict[str, Any]) -> int:
     processes: list[_Process] = []
     passed = False
     try:
-        stub_port, engine_port, gateway_port = _free_port(), _free_port(), _free_port()
         env = clean_env(os.environ)
-
+        # Each port is probed right before its process binds it, to keep the window in which
+        # another program could take it as small as possible.
+        stub_port = _free_port()
         processes.append(
             _start("stub-llm", [sys.executable, str(STUB_SCRIPT), "--port", str(stub_port)], base, env, logs)
         )
-        _wait_ok("the stub LLM", f"http://{LOCALHOST}:{stub_port}/health", 30, processes)
+        _wait_ok(
+            "the stub LLM", f"http://{LOCALHOST}:{stub_port}/health", settings["stub_ready_timeout_seconds"], processes
+        )
         _say(f"stub LLM on port {stub_port}")
 
         engine_env = {**env, "DOT_CONFIG_PATH": str(_engine_config(base, stub_port))}
         uvicorn = [sys.executable, "-m", "uvicorn"]
+        engine_port = _free_port()
         processes.append(
             _start(
                 "engine",
@@ -189,6 +193,7 @@ def run_smoke(project: Path, settings: dict[str, Any]) -> int:
             "INGEST_SPOOL_DIR": str(base / "spool"),
             "AUDIT_DESTINATION": str(base / "audit.log"),
         }
+        gateway_port = _free_port()
         processes.append(
             _start(
                 "gateway",
@@ -203,11 +208,17 @@ def run_smoke(project: Path, settings: dict[str, Any]) -> int:
         _say(f"gateway ready on port {gateway_port} after {waited:.0f}s")
 
         budget = settings["ready_timeout_seconds"] + settings["job_timeout_seconds"]
+        # The check gets this run's timeouts, so its own limits and this budget agree.
+        check_env = {
+            **env,
+            "SMOKE_READY_TIMEOUT_SECONDS": str(settings["ready_timeout_seconds"]),
+            "SMOKE_JOB_TIMEOUT_SECONDS": str(settings["job_timeout_seconds"]),
+        }
         # Runs the generated project's own check: plain Python, fixed argv.
         check = subprocess.run(  # nosec B603
             [sys.executable, str(project / PROJECT_SMOKE_SCRIPT), gateway_url],
             cwd=project,
-            env=env,
+            env=check_env,
             capture_output=True,
             text=True,
             timeout=budget,

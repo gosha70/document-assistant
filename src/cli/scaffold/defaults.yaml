@@ -33,6 +33,8 @@ fragments:
 smoke:
   # First start downloads the small models; later runs use the cache.
   ready_timeout_seconds: 900
+  # The stub LLM is a tiny stdlib server; it answers within a second or two.
+  stub_ready_timeout_seconds: 30
   job_timeout_seconds: 600
   stop_timeout_seconds: 15
   log_tail_lines: 40
