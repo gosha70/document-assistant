@@ -20,6 +20,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Optional
 
+import anyio
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
 from starlette.requests import ClientDisconnect, Request
 
@@ -254,6 +255,22 @@ async def _chunks(request: Request, settings: IngestSettings, abort: asyncio.Eve
             yield chunk
 
 
+async def _feed(parser: MultipartParser, chunk: bytes) -> None:
+    """Run the parser, and so its callbacks' spooled-file writes, in a worker thread so disk I/O
+    never blocks the event loop. Calls are sequential (each is awaited before the next chunk),
+    so the admission state is never touched by two threads at once. If the request is cancelled
+    meanwhile, the thread is still waited for (shielded), so cleanup can never close a file the
+    thread is writing to.
+    """
+    work = asyncio.ensure_future(asyncio.to_thread(parser.write, chunk))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        with anyio.CancelScope(shield=True):
+            await asyncio.wait({work})
+        raise
+
+
 async def receive_upload(
     request: Request, settings: IngestSettings, jobs: JobStore, spool: Path, client_id: str
 ) -> Job:
@@ -279,7 +296,7 @@ async def receive_upload(
             if received > settings.max_request_bytes:
                 raise _invalid_corpus("The request is too large.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             try:
-                parser.write(chunk)
+                await _feed(parser, chunk)
             except MultipartParseError as e:
                 raise _invalid_request("The multipart body is malformed.") from e
             if admission.ended:

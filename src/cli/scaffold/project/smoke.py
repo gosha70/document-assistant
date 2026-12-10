@@ -12,6 +12,7 @@ all run this same check.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from contextlib import ExitStack
@@ -44,6 +45,12 @@ POLL_SECONDS = 2.0
 TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # Upper bound for any single request (a real LLM can take a while; the smoke stub answers at once).
 REQUEST_TIMEOUT_SECONDS = 300.0
+DEFAULT_READY_TIMEOUT_SECONDS = 600.0
+DEFAULT_JOB_TIMEOUT_SECONDS = 600.0
+# `python smoke.py` reads these to override the defaults (as tests/test_smoke.py does).
+READY_TIMEOUT_ENV = "SMOKE_READY_TIMEOUT_SECONDS"
+JOB_TIMEOUT_ENV = "SMOKE_JOB_TIMEOUT_SECONDS"
+REQUEST_TIMEOUT_ENV = "SMOKE_REQUEST_TIMEOUT_SECONDS"
 
 
 class SmokeFailure(AssertionError):
@@ -114,8 +121,8 @@ def check_stream(client: Client) -> None:
 
 def run_smoke(
     base_url: str,
-    ready_timeout: float = 600.0,
-    job_timeout: float = 600.0,
+    ready_timeout: float = DEFAULT_READY_TIMEOUT_SECONDS,
+    job_timeout: float = DEFAULT_JOB_TIMEOUT_SECONDS,
     request_timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> QueryResponse:
     """Run the whole check; returns the /query answer, raises SmokeFailure on failure.
@@ -136,10 +143,23 @@ def run_smoke(
     return answer
 
 
+def _seconds(name: str, default: float) -> float:
+    value = os.environ.get(name)
+    try:
+        return float(value) if value else default
+    except ValueError:
+        raise SmokeFailure(f"{name} must be a number of seconds, not {value!r}") from None
+
+
 def main(argv: list[str]) -> int:
     base_url = argv[1] if len(argv) > 1 else "http://localhost:8080"
     try:
-        answer = run_smoke(base_url)
+        answer = run_smoke(
+            base_url,
+            ready_timeout=_seconds(READY_TIMEOUT_ENV, DEFAULT_READY_TIMEOUT_SECONDS),
+            job_timeout=_seconds(JOB_TIMEOUT_ENV, DEFAULT_JOB_TIMEOUT_SECONDS),
+            request_timeout=_seconds(REQUEST_TIMEOUT_ENV, REQUEST_TIMEOUT_SECONDS),
+        )
     except SmokeFailure as failure:
         print(f"smoke: FAILED: {failure}", file=sys.stderr)
         return 1

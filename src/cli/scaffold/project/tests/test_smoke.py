@@ -16,8 +16,8 @@ import pytest
 import smoke
 
 BASE_URL = os.environ.get("RAG_SERVICE_URL")
-READY_TIMEOUT_SECONDS = float(os.environ.get("SMOKE_READY_TIMEOUT_SECONDS", "600"))
-JOB_TIMEOUT_SECONDS = float(os.environ.get("SMOKE_JOB_TIMEOUT_SECONDS", "600"))
+READY_TIMEOUT_SECONDS = float(os.environ.get(smoke.READY_TIMEOUT_ENV) or smoke.DEFAULT_READY_TIMEOUT_SECONDS)
+JOB_TIMEOUT_SECONDS = float(os.environ.get(smoke.JOB_TIMEOUT_ENV) or smoke.DEFAULT_JOB_TIMEOUT_SECONDS)
 
 pytestmark = pytest.mark.skipif(not BASE_URL, reason="set RAG_SERVICE_URL to run against a live stack")
 

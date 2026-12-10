@@ -68,3 +68,16 @@ def test_an_unreachable_service_is_a_smoke_failure():
         port = probe.getsockname()[1]
     with pytest.raises(smoke.SmokeFailure, match="could not be reached"):
         smoke.run_smoke(f"http://127.0.0.1:{port}", **FAST)
+
+
+def test_timeouts_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv(smoke.READY_TIMEOUT_ENV, "12.5")
+    monkeypatch.delenv(smoke.JOB_TIMEOUT_ENV, raising=False)
+    assert smoke._seconds(smoke.READY_TIMEOUT_ENV, 1.0) == 12.5
+    assert smoke._seconds(smoke.JOB_TIMEOUT_ENV, 7.0) == 7.0
+
+
+def test_a_bad_timeout_is_a_clean_failure(monkeypatch, capsys):
+    monkeypatch.setenv(smoke.REQUEST_TIMEOUT_ENV, "soon")
+    assert smoke.main(["smoke.py", "http://127.0.0.1:9"]) == 1
+    assert "SMOKE_REQUEST_TIMEOUT_SECONDS must be a number" in capsys.readouterr().err
