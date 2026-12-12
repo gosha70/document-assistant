@@ -7,7 +7,7 @@ changes (``tests/test_engine_contract.py`` enforces this).
 
 from typing import Final
 
-ENGINE_CONTRACT_VERSION: Final = 1
+ENGINE_CONTRACT_VERSION: Final = 2
 
 # Routes covered by the contract: coded errors and the schema snapshot.
 CONTRACT_PATHS: Final = ("/chat", "/chat/stream", "/ingest", "/ready", "/status")
