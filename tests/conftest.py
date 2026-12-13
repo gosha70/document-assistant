@@ -133,3 +133,27 @@ def sample_js_file(tmp_dir):
     with open(path, "w") as f:
         f.write('function hello() {\n  console.log("Hello, World!");\n}\n')
     return path
+
+
+@pytest.fixture
+def feedback_enabled(tmp_path, monkeypatch):
+    """Turn query capture on through a config override, with the store under ``tmp_path``.
+
+    Yields the override's feedback settings; the process-wide store is closed afterwards.
+    """
+    import yaml
+
+    from src.api.query_capture import reset_provenance_cache
+    from src.config.settings import get_settings
+    from src.utils.feedback_store import reset_feedback_store
+
+    reset_feedback_store(grace=0)
+    reset_provenance_cache()
+    override = tmp_path / "feedback.yaml"
+    override.write_text(
+        yaml.safe_dump({"feedback": {"enabled": True, "db_path": str(tmp_path / "data" / "feedback.sqlite3")}})
+    )
+    monkeypatch.setenv("DOT_CONFIG_PATH", str(override))
+    yield get_settings().feedback
+    reset_feedback_store(grace=5)
+    reset_provenance_cache()

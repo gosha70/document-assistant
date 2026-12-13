@@ -151,6 +151,20 @@ class ReportingSettings(BaseModel):
     max_snapshots: int
 
 
+class FeedbackSettings(BaseModel):
+    enabled: bool
+    db_path: str
+    retention_days: int = Field(ge=0)
+    store_answer: bool
+    store_history: bool
+    max_comment_chars: int = Field(ge=1)
+    excerpt_chars: int = Field(ge=1)
+    provenance_cache_seconds: float = Field(ge=0)
+    db_timeout_seconds: float = Field(gt=0)
+    writer_queue_size: int = Field(ge=1)
+    writer_shutdown_grace_seconds: float = Field(ge=0)
+
+
 class AppSettings(BaseModel):
     name: str
     host: str
@@ -184,6 +198,7 @@ class Settings(BaseModel):
     telemetry: TelemetrySettings
     alerting: AlertingSettings
     reporting: ReportingSettings
+    feedback: FeedbackSettings
     system_prompt: str
     query_pipeline: QueryPipelineSettings = QueryPipelineSettings()
 

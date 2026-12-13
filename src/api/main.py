@@ -14,7 +14,7 @@ from src.api.errors import register_error_handlers
 from src.api.middleware.auth import AuthMiddleware
 from src.api.middleware.ratelimit import RateLimitMiddleware
 from src.api.middleware.telemetry import TelemetryMiddleware
-from src.api.routes import chat, ingest, status, admin, study
+from src.api.routes import chat, feedback, ingest, status, admin, study
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +257,18 @@ async def lifespan(app: FastAPI):
         report_thread.start()
         logger.info(f"Periodic report thread started (interval={settings.reporting.interval_seconds}s)")
 
+    # Query capture (off by default): open the store and apply retention once at startup
+    if settings.feedback.enabled:
+        from src.utils.feedback_store import get_feedback_store
+
+        try:
+            store = get_feedback_store()
+            if store is not None:
+                store.purge_older_than(settings.feedback.retention_days)
+                logger.info(f"Query capture enabled: {store.path}")
+        except Exception as e:
+            logger.warning(f"Feedback store unavailable ({e}); queries will not be captured")
+
     set_startup_complete(True)
 
     yield
@@ -270,6 +282,11 @@ async def lifespan(app: FastAPI):
     from src.utils.jobs import reset_jobs
 
     reset_jobs()
+
+    # Drain pending capture writes for up to feedback.writer_shutdown_grace_seconds
+    from src.utils.feedback_store import reset_feedback_store
+
+    reset_feedback_store()
     logger.info("Shutting down")
 
 
@@ -294,6 +311,7 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(chat.router)
+    app.include_router(feedback.router)
     app.include_router(ingest.router)
     app.include_router(status.router)
     app.include_router(admin.router)

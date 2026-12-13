@@ -38,6 +38,21 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceCitation]
     metadata: Optional[dict] = None
+    # Id for POST /feedback; null when query capture is off or the query was not stored.
+    query_id: Optional[str] = None
+
+
+class FeedbackRequest(BaseModel):
+    query_id: str = Field(..., min_length=1)
+    rating: Literal["up", "down"]
+    # Bounded by feedback.max_comment_chars.
+    comment: Optional[str] = None
+
+
+class FeedbackResponse(BaseModel):
+    query_id: str
+    rating: Literal["up", "down"]
+    code: Literal["ok"]
 
 
 class IngestRequest(BaseModel):
@@ -166,6 +181,8 @@ ErrorCode = Literal[
     "min_score_unavailable",
     "engine_unavailable",
     "invalid_request",
+    "unknown_query",
+    "feedback_disabled",
 ]
 
 
@@ -190,6 +207,8 @@ class TokenEvent(BaseModel):
 class SourcesEvent(BaseModel):
     type: Literal["sources"] = "sources"
     sources: list[SourceCitation]
+    # Id for POST /feedback; null when query capture is off or the query was not stored.
+    query_id: Optional[str] = None
 
 
 class VerificationEvent(BaseModel):

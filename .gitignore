@@ -13,6 +13,7 @@ dist/
 .pytest_cache/
 .ruff_cache/
 /chroma
+/data/
 /doc_internal
 /specs
 config/local.yaml
