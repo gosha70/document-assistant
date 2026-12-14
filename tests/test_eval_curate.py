@@ -522,3 +522,24 @@ def test_db_that_is_not_a_database_is_refused_untouched(tmp_path, capsys):
     assert "is not a SQLite database" in capsys.readouterr().err
     assert stat.S_IMODE(notes.stat().st_mode) == 0o644
     assert notes.read_text() == "just text, not a database"
+
+
+@pytest.mark.parametrize("relabel", [["--question", "Reworded?"], ["--sources", "1"], ["--distractors"]])
+def test_a_new_up_vote_on_a_negative_case_cannot_stay_negative(store, db, capsys, relabel):
+    case = promoted_then_rerated(store, db, "down", "up", "--distractors")
+    assert "negative case" in refused(db, capsys, "review", case["case_id"], *relabel)
+    assert store.get_case(case["case_id"])["status"] == CASE_NEEDS_REVIEW
+
+
+def test_a_new_up_vote_on_a_negative_case_relabels_with_a_context_file(store, db, tmp_path):
+    case = promoted_then_rerated(store, db, "down", "up", "--distractors")
+    passage = tmp_path / "answer.txt"
+    passage.write_text("the passage that answers it")
+    assert run(db, "review", case["case_id"], "--context-file", str(passage), "--question", "Reworded?") == 0
+    after = store.get_case(case["case_id"])
+    assert (after["status"], after["type"], after["rating_at_review"], after["question"]) == (
+        CASE_ACTIVE,
+        "factual",
+        "up",
+        "Reworded?",
+    )

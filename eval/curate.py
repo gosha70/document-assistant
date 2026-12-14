@@ -77,6 +77,12 @@ DOWN_NEEDS_DECISION = (
 )
 
 
+UP_ON_NEGATIVE = (
+    "the new rating is up on a negative case: relabel it (--context-file with the passages that answer it) "
+    "or --retire"
+)
+
+
 class Refusal(Exception):
     """A curation step that the rules do not allow; the message says why."""
 
@@ -373,10 +379,7 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
                 "the new rating is down on a positive case: relabel it (--context-file or --distractors) or --retire"
             )
         if case["pending_rating"] == RATING_UP and case["type"] == NEGATIVE_CASE_TYPE:
-            raise Refusal(
-                "the new rating is up on a negative case: relabel it (--context-file with the passages "
-                "that answer it) or --retire"
-            )
+            raise Refusal(UP_ON_NEGATIVE)
         fields = {"rating_at_review": case["pending_rating"]}
     else:
         if not relabel:
@@ -389,6 +392,11 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
         unreviewed_down = case["status"] == CASE_NEEDS_REVIEW and case["pending_rating"] == RATING_DOWN
         if unreviewed_down and label.type != NEGATIVE_CASE_TYPE and not context_files:
             raise Refusal(DOWN_NEEDS_DECISION)
+        # Mirror of --accept: a new thumbs-up says the cited passages did answer it, so the case
+        # cannot stay negative; only --context-file (a positive relabel) or --retire resolves it.
+        unreviewed_up = case["status"] == CASE_NEEDS_REVIEW and case["pending_rating"] == RATING_UP
+        if unreviewed_up and label.type == NEGATIVE_CASE_TYPE:
+            raise Refusal(UP_ON_NEGATIVE)
         fields = {"type": label.type, "contexts": label.contexts, "rating_at_review": effective_rating}
         if args.question is not None:
             fields["question"] = args.question
