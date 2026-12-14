@@ -52,6 +52,8 @@ into regression cases:
 3. **Re-review** when a user changes a rating on a promoted query: the case moves to
    `needs_review` and is left out of exports. `curate cases --status needs_review`, then
    `curate review <case_id> --accept | --retire | --sources ... | --context-file ... | --distractors`.
+   `--accept` keeps the content, so it is refused when the new rating contradicts the case
+   (a 👎 on a positive case, a 👍 on a negative one): relabel or retire instead.
    Review works from the frozen snapshot, so it still works after retention has purged the
    original query.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with

@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from dataclasses import dataclass
@@ -62,6 +63,9 @@ NEGATIVE_CASE_TYPE = "negative"
 SAMPLE_ORIGIN = "feedback"
 DATASET_VERSION = "1.0.0"
 PROVENANCE_OBSERVED = "observed"
+
+EXPORT_FILE_MODE = 0o600
+SQLITE_HEADER = b"SQLite format 3\x00"
 
 DEFAULT_LIST_LIMIT = 50
 QUESTION_PREVIEW_CHARS = 70
@@ -117,6 +121,22 @@ def read_context_files(paths: Sequence[str]) -> list[str]:
     return contexts
 
 
+def select_cited(cited: Sequence[str], spec: Optional[str]) -> list[str]:
+    """``cited`` holds every source's excerpt in ``show`` order ("" when a source has none).
+
+    ``--sources`` numbers match ``show``; picking a source without an excerpt is refused.
+    Without ``--sources``, every non-empty excerpt is kept.
+    """
+    if spec is None:
+        return [text for text in cited if text]
+    chosen = select(cited, spec)
+    numbers = [part.strip() for part in spec.split(",") if part.strip()]  # as select() parses them
+    empty = [n for n, text in zip(numbers, chosen) if not text]
+    if empty:
+        raise Refusal(f"source {', '.join(empty)} has no excerpt to use")
+    return chosen
+
+
 def label_promotion(
     *,
     rating: Optional[str],
@@ -127,24 +147,28 @@ def label_promotion(
     distractors: bool,
     case_type: Optional[str],
 ) -> Label:
-    """Spec R7.2: what a query may be promoted as, given its rating and outcome."""
+    """Spec R7.2: what a query may be promoted as, given its rating and outcome.
+
+    ``cited`` lists every source's excerpt in ``show`` order, "" for a source without one.
+    """
+    has_cited = any(cited)
     if context_files and (distractors or sources is not None):
         raise Refusal("--context-file replaces the cited passages: do not combine it with --sources or --distractors")
     if distractors:
         if case_type not in (None, NEGATIVE_CASE_TYPE):
             raise Refusal(f"--distractors makes a {NEGATIVE_CASE_TYPE} case; --type {case_type} conflicts")
-        if outcome != OUTCOME_ANSWERED or not cited:
+        if outcome != OUTCOME_ANSWERED or not has_cited:
             raise Refusal(f"--distractors needs cited passages to avoid; this {outcome} query has none")
-        return Label(NEGATIVE_CASE_TYPE, select(cited, sources))
+        return Label(NEGATIVE_CASE_TYPE, select_cited(cited, sources))
     if case_type == NEGATIVE_CASE_TYPE:
         raise Refusal(f"a {NEGATIVE_CASE_TYPE} case is made with --distractors")
     if context_files:
         return Label(case_type or DEFAULT_CASE_TYPE, list(context_files))
-    if outcome != OUTCOME_ANSWERED or not cited:
+    if outcome != OUTCOME_ANSWERED or not has_cited:
         raise Refusal(f"this {outcome} query has no cited passages to use: pass --context-file")
     if rating == RATING_DOWN:
         raise Refusal(DOWN_NEEDS_DECISION)
-    return Label(case_type or DEFAULT_CASE_TYPE, select(cited, sources))
+    return Label(case_type or DEFAULT_CASE_TYPE, select_cited(cited, sources))
 
 
 def label_review(
@@ -176,10 +200,16 @@ def open_store(db: Optional[str]) -> FeedbackStore:
     path = Path(db or settings.db_path)
     if not path.is_file():
         raise Refusal(f"no feedback store at {path}: turn on feedback capture or pass --db")
-    # Curation never applies retention: retention_days=0.
-    return FeedbackStore(
-        path, timeout=settings.db_timeout_seconds, queue_size=settings.writer_queue_size, retention_days=0
-    )
+    with open(path, "rb") as f:
+        if f.read(len(SQLITE_HEADER)) != SQLITE_HEADER:
+            raise Refusal(f"{path} is not a SQLite database")
+    try:
+        # Curation never applies retention: retention_days=0.
+        return FeedbackStore(
+            path, timeout=settings.db_timeout_seconds, queue_size=settings.writer_queue_size, retention_days=0
+        )
+    except sqlite3.Error as e:
+        raise Refusal(f"cannot open the feedback store at {path}: {e}") from e
 
 
 def require_query(store: FeedbackStore, query_id: str) -> dict[str, Any]:
@@ -270,7 +300,7 @@ def cmd_promote(store: FeedbackStore, args: argparse.Namespace) -> None:
     if query["history_used"] and not args.question:
         raise Refusal("this query was asked with chat history: pass --question with a self-contained rewrite")
     rating = (query["feedback"] or {}).get("rating")
-    cited = [source["excerpt"] for source in query["sources"] if source.get("excerpt")]
+    cited = [source.get("excerpt") or "" for source in query["sources"]]
     label = label_promotion(
         rating=rating,
         outcome=query["outcome"],
@@ -333,7 +363,7 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
         if relabel or (args.accept and args.retire):
             raise Refusal("--accept and --retire are used alone")
         if args.retire:
-            store.update_case(args.case_id, {"status": CASE_RETIRED, "note": args.note})
+            store.update_case(args.case_id, {"status": CASE_RETIRED, "note": keep_note(case, args.note)})
             print(f"Retired case {args.case_id}")
             return
         if case["status"] != CASE_NEEDS_REVIEW:
@@ -342,6 +372,11 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
             raise Refusal(
                 "the new rating is down on a positive case: relabel it (--context-file or --distractors) or --retire"
             )
+        if case["pending_rating"] == RATING_UP and case["type"] == NEGATIVE_CASE_TYPE:
+            raise Refusal(
+                "the new rating is up on a negative case: relabel it (--context-file with the passages "
+                "that answer it) or --retire"
+            )
         fields = {"rating_at_review": case["pending_rating"]}
     else:
         if not relabel:
@@ -349,7 +384,10 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
         effective_rating = case["pending_rating"] if case["status"] == CASE_NEEDS_REVIEW else case["rating_at_review"]
         context_files = read_context_files(args.context_file)
         label = label_review(case, sources=args.sources, context_files=context_files, distractors=args.distractors)
-        if effective_rating == RATING_DOWN and label.type != NEGATIVE_CASE_TYPE and not context_files:
+        # A new down vote on a positive case needs the curator's decision (R7.2); an active case
+        # was already reviewed under that rule, so rewording or narrowing it is fine.
+        unreviewed_down = case["status"] == CASE_NEEDS_REVIEW and case["pending_rating"] == RATING_DOWN
+        if unreviewed_down and label.type != NEGATIVE_CASE_TYPE and not context_files:
             raise Refusal(DOWN_NEEDS_DECISION)
         fields = {"type": label.type, "contexts": label.contexts, "rating_at_review": effective_rating}
         if args.question is not None:
@@ -362,17 +400,22 @@ def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
             "pending_rating": None,
             "pending_comment": None,
             "reviewed_at": utc_now(),
-            "note": args.note if args.note is not None else case["note"],
+            "note": keep_note(case, args.note),
         },
     )
     print(f"Reviewed case {args.case_id}: active")
+
+
+def keep_note(case: dict[str, Any], note: Optional[str]) -> Optional[str]:
+    """A new note replaces the old one; no ``--note`` keeps it."""
+    return note if note is not None else case["note"]
 
 
 def cmd_retire(store: FeedbackStore, args: argparse.Namespace) -> None:
     case = require_case(store, args.case_id)
     if case["status"] == CASE_RETIRED:
         raise Refusal("this case is already retired")
-    store.update_case(args.case_id, {"status": CASE_RETIRED, "note": args.note})
+    store.update_case(args.case_id, {"status": CASE_RETIRED, "note": keep_note(case, args.note)})
     print(f"Retired case {args.case_id}")
 
 
@@ -439,9 +482,18 @@ def default_export_path(collection: str) -> Path:
 
 
 def write_atomically(path: Path, data: dict[str, Any]) -> None:
+    """Write via a temporary file and rename; the file is owner-only (it holds real user data)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, EXPORT_FILE_MODE)
+    try:
+        os.fchmod(fd, EXPORT_FILE_MODE)  # an existing tmp file keeps its old mode through O_CREAT
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    finally:
+        if fd != -1:
+            os.close(fd)
     os.replace(tmp, path)
 
 

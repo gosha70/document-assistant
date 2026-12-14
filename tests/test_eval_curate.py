@@ -259,12 +259,20 @@ def test_accept_is_refused_for_a_down_vote_on_a_positive_case(store, db, capsys)
     assert "relabel" in refused(db, capsys, "review", case["case_id"], "--accept")
 
 
-def test_accept_takes_the_new_rating_and_keeps_the_content(store, db):
-    case = promoted_then_rerated(store, db, "down", "up", "--distractors")
+def test_accept_takes_the_new_rating_and_keeps_the_content(store, db, tmp_path):
+    correct = tmp_path / "correct.txt"
+    correct.write_text("the right passage")
+    case = promoted_then_rerated(store, db, "down", "up", "--context-file", str(correct))
     assert run(db, "review", case["case_id"], "--accept") == 0
     after = store.get_case(case["case_id"])
     assert (after["status"], after["rating_at_review"], after["pending_rating"]) == (CASE_ACTIVE, "up", None)
-    assert (after["type"], after["contexts"]) == ("negative", case["contexts"])
+    assert (after["type"], after["contexts"]) == ("factual", ["the right passage"])
+
+
+def test_accept_is_refused_for_an_up_vote_on_a_negative_case(store, db, capsys):
+    case = promoted_then_rerated(store, db, "down", "up", "--distractors")
+    assert "negative case" in refused(db, capsys, "review", case["case_id"], "--accept")
+    assert store.get_case(case["case_id"])["status"] == CASE_NEEDS_REVIEW
 
 
 def test_accept_on_an_active_case_is_refused(store, db, capsys):
@@ -428,3 +436,89 @@ def test_cases_and_show_case(store, db, capsys):
     assert json.loads(capsys.readouterr().out)["contexts"][0] == {"n": 1, "text": "alpha passage"}
     assert run(db, "cases", "--status", "retired") == 0
     assert "No matching cases." in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------------- review fixes (PR #151 review)
+
+
+def test_sources_numbers_match_show_when_a_source_has_no_excerpt(store, db, capsys):
+    add_query(store, "q1", rating="up", excerpts=("alpha", "", "gamma", "delta"))
+    assert run(db, "show", "q1") == 0
+    assert [s["n"] for s in json.loads(capsys.readouterr().out)["sources"]] == [1, 2, 3, 4]
+    assert "source 2 has no excerpt" in refused(db, capsys, "promote", "q1", "--sources", "2,3")
+    assert run(db, "promote", "q1", "--sources", "3") == 0
+    assert only_case(store)["contexts"] == ["gamma"]
+
+
+def test_default_promotion_skips_sources_without_an_excerpt(store, db):
+    add_query(store, "q1", rating="up", excerpts=("alpha", "", "gamma"))
+    assert run(db, "promote", "q1") == 0
+    assert only_case(store)["contexts"] == ["alpha", "gamma"]
+
+
+def test_a_reviewed_down_case_can_be_reworded_and_narrowed(store, db, tmp_path):
+    first, second = tmp_path / "a.txt", tmp_path / "b.txt"
+    first.write_text("first right passage")
+    second.write_text("second right passage")
+    add_query(store, "q1", rating="down")
+    assert run(db, "promote", "q1", "--context-file", str(first), "--context-file", str(second)) == 0
+    case_id = only_case(store)["case_id"]
+    assert run(db, "review", case_id, "--question", "Reworded?") == 0
+    assert run(db, "review", case_id, "--sources", "2") == 0
+    after = store.get_case(case_id)
+    assert (after["question"], after["contexts"], after["rating_at_review"]) == (
+        "Reworded?",
+        ["second right passage"],
+        "down",
+    )
+
+
+def test_a_new_down_vote_still_needs_a_decision_before_rewording(store, db, capsys):
+    case = promoted_then_rerated(store, db, "up", "down")
+    assert "--context-file" in refused(db, capsys, "review", case["case_id"], "--question", "Reworded?")
+
+
+@pytest.mark.parametrize("how", ["retire", "review --retire"])
+def test_retiring_without_a_note_keeps_the_existing_note(store, db, how):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1", "--note", "kept on purpose")
+    case_id = only_case(store)["case_id"]
+    assert run(db, *how.split(), case_id) == 0
+    after = store.get_case(case_id)
+    assert (after["status"], after["note"]) == (CASE_RETIRED, "kept on purpose")
+
+
+def test_retiring_with_a_note_replaces_it(store, db):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1", "--note", "old")
+    case_id = only_case(store)["case_id"]
+    assert run(db, "retire", case_id, "--note", "new") == 0
+    assert store.get_case(case_id)["note"] == "new"
+
+
+def test_export_is_owner_only(store, db, tmp_path):
+    import os
+    import stat
+
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    out = tmp_path / "f.json"
+    stale_tmp = out.with_name(out.name + ".tmp")
+    stale_tmp.write_text("left over")
+    os.chmod(stale_tmp, 0o644)
+    assert run(db, "export", "--collection", "docs", "--out", str(out)) == 0
+    assert stat.S_IMODE(out.stat().st_mode) == curate.EXPORT_FILE_MODE
+    assert json.loads(out.read_text())["metadata"]["case_count"] == 1
+
+
+def test_db_that_is_not_a_database_is_refused_untouched(tmp_path, capsys):
+    import os
+    import stat
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("just text, not a database")
+    os.chmod(notes, 0o644)
+    assert curate.main(["--db", str(notes), "stats"]) == curate.EXIT_REFUSED
+    assert "is not a SQLite database" in capsys.readouterr().err
+    assert stat.S_IMODE(notes.stat().st_mode) == 0o644
+    assert notes.read_text() == "just text, not a database"
