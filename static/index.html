@@ -357,6 +357,55 @@
       padding-left: 8px;
     }
 
+    .feedback-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .feedback-btn {
+      background: transparent;
+      border: 1px solid #3F3F46;
+      color: #D4D4D8;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 0.82em;
+      line-height: 1.5;
+      cursor: pointer;
+    }
+    .feedback-btn:hover { color: #E4E4E7; border-color: #6366F1; }
+    .feedback-btn:focus-visible,
+    .feedback-comment textarea:focus-visible { outline: 2px solid #6366F1; outline-offset: 2px; }
+    .feedback-btn[aria-pressed="true"] {
+      background: rgba(99,102,241,0.18);
+      border-color: #6366F1;
+      color: #E4E4E7;
+    }
+    .feedback-btn:disabled { opacity: 0.6; cursor: default; }
+    .feedback-status { font-size: 0.78em; color: #D4D4D8; }
+    .feedback-status.feedback-error { color: #fecaca; }
+    .feedback-comment {
+      display: none;
+      width: 100%;
+      gap: 6px;
+      align-items: flex-start;
+    }
+    .feedback-comment.open { display: flex; }
+    .feedback-comment textarea {
+      flex: 1;
+      min-height: 44px;
+      resize: vertical;
+      background: rgba(0,0,0,0.2);
+      color: #E4E4E7;
+      border: 1px solid #3F3F46;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font: inherit;
+      font-size: 0.82em;
+    }
+    .feedback-comment textarea::placeholder { color: #C4C4CC; }
+
     .pipeline-info {
       margin-top: 8px;
       padding: 5px 10px;
@@ -1044,6 +1093,98 @@
     scrollBottom();
   }
 
+  // ---- Rating controls for an answer that has a query_id (POST /feedback) ----
+  function appendFeedback(bubble, queryId) {
+    if (!queryId) return;
+
+    const row = document.createElement('div');
+    row.className = 'feedback-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Rate this answer');
+
+    function ratingButton(rating, symbol, label) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'feedback-btn';
+      btn.dataset.rating = rating;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+      btn.innerHTML = symbol;
+      return btn;
+    }
+    const upBtn = ratingButton('up', '&#128077;', 'Helpful answer');
+    const downBtn = ratingButton('down', '&#128078;', 'Not helpful answer');
+
+    const status = document.createElement('span');
+    status.className = 'feedback-status';
+    status.setAttribute('aria-live', 'polite');
+
+    const commentBox = document.createElement('div');
+    commentBox.className = 'feedback-comment';
+    const commentInput = document.createElement('textarea');
+    commentInput.setAttribute('aria-label', 'What was wrong with this answer? (optional)');
+    commentInput.placeholder = 'What was wrong? (optional)';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'feedback-btn';
+    sendBtn.textContent = 'Send';
+    commentBox.appendChild(commentInput);
+    commentBox.appendChild(sendBtn);
+
+    const controls = [upBtn, downBtn, sendBtn];
+
+    async function submit(rating, comment) {
+      controls.forEach(function (b) { b.disabled = true; });
+      status.className = 'feedback-status';
+      status.textContent = 'Saving\u2026';
+      try {
+        const response = await fetch('/feedback', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({ query_id: queryId, rating: rating, comment: comment || null }),
+        });
+        if (!response.ok) {
+          const err = await response.json().catch(function () { return {}; });
+          const detail = typeof err.detail === 'string' ? err.detail : response.statusText;
+          throw new Error(detail || ('HTTP ' + response.status));
+        }
+        upBtn.setAttribute('aria-pressed', String(rating === 'up'));
+        downBtn.setAttribute('aria-pressed', String(rating === 'down'));
+        status.textContent = comment ? 'Thanks \u2014 comment saved.' : 'Thanks for the feedback.';
+        return true;
+      } catch (err) {
+        status.className = 'feedback-status feedback-error';
+        status.textContent = 'Could not save feedback: ' + err.message;
+        return false;
+      } finally {
+        controls.forEach(function (b) { b.disabled = false; });
+      }
+    }
+
+    upBtn.addEventListener('click', function () {
+      commentBox.classList.remove('open');
+      submit('up');
+    });
+    downBtn.addEventListener('click', async function () {
+      const saved = await submit('down', commentInput.value.trim());
+      if (saved) {
+        commentBox.classList.add('open');
+        commentInput.focus();
+      }
+    });
+    sendBtn.addEventListener('click', function () {
+      submit('down', commentInput.value.trim());
+    });
+
+    row.appendChild(upBtn);
+    row.appendChild(downBtn);
+    row.appendChild(status);
+    row.appendChild(commentBox);
+    bubble.appendChild(row);
+    scrollBottom();
+  }
+
   // ---- Append pipeline metadata info bar to an existing bubble ----
   function appendPipelineInfo(bubble, data) {
     if (!data) return;
@@ -1125,6 +1266,8 @@
     let accumulatedRaw = '';
     let botBubbleRef = null;
     let botContentDiv = null;
+    let queryId = null;
+    let streamFailed = false;
 
     try {
       const response = await fetch('/chat/stream', {
@@ -1190,17 +1333,23 @@
             scrollBottom();
           } else if (parsed.type === 'sources') {
             appendSources(botBubbleRef, parsed.sources);
+            queryId = parsed.query_id || null;
           } else if (parsed.type === 'verification') {
             appendVerification(botBubbleRef, parsed.result);
           } else if (parsed.type === 'metadata') {
             appendPipelineInfo(botBubbleRef, parsed.data);
           } else if (parsed.type === 'error') {
+            streamFailed = true;
             botBubbleRef.className = 'chat-bubble error-bubble';
             botContentDiv.innerHTML =
               '<img src="/assets/chat_bot_upset_32.png" alt="" style="height:20px;vertical-align:middle;margin-right:6px;" />' +
               escapeHtml(parsed.detail || 'An error occurred.');
           }
         }
+      }
+
+      if (!streamFailed) {
+        appendFeedback(botBubbleRef, queryId);
       }
 
     } catch (err) {
