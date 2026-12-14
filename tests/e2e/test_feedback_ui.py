@@ -98,7 +98,10 @@ def test_rating_is_keyboard_operable(page: Page):
     up.focus()
     page.keyboard.press("Enter")
     expect(up).to_have_attribute("aria-pressed", "true")
+    expect(up).to_be_focused()  # focus stays on the button after the save
     assert requests[-1]["rating"] == "up"
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Not helpful answer", exact=True)).to_be_focused()
 
 
 def test_failed_submit_shows_an_inline_error_and_keeps_the_answer(page: Page):
@@ -112,7 +115,7 @@ def test_failed_submit_shows_an_inline_error_and_keeps_the_answer(page: Page):
     expect(status).to_have_text("Could not save feedback: Internal server error")
     expect(status).to_have_class("feedback-status feedback-error")
     expect(up).to_have_attribute("aria-pressed", "false")
-    expect(up).to_be_enabled()
+    expect(up).not_to_have_attribute("aria-disabled", "true")
     expect(page.locator(".system-message").last).to_contain_text(ANSWER)
 
 

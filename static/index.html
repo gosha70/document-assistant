@@ -382,7 +382,7 @@
       border-color: #6366F1;
       color: #E4E4E7;
     }
-    .feedback-btn:disabled { opacity: 0.6; cursor: default; }
+    .feedback-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
     .feedback-status { font-size: 0.78em; color: #D4D4D8; }
     .feedback-status.feedback-error { color: #fecaca; }
     .feedback-comment {
@@ -1133,9 +1133,14 @@
     commentBox.appendChild(sendBtn);
 
     const controls = [upBtn, downBtn, sendBtn];
+    let saving = false;
 
+    // Buttons stay focusable while saving (a disabled button drops keyboard focus to the page);
+    // a second click is ignored until the first save finishes.
     async function submit(rating, comment) {
-      controls.forEach(function (b) { b.disabled = true; });
+      if (saving) return false;
+      saving = true;
+      controls.forEach(function (b) { b.setAttribute('aria-disabled', 'true'); });
       status.className = 'feedback-status';
       status.textContent = 'Saving\u2026';
       try {
@@ -1158,7 +1163,8 @@
         status.textContent = 'Could not save feedback: ' + err.message;
         return false;
       } finally {
-        controls.forEach(function (b) { b.disabled = false; });
+        saving = false;
+        controls.forEach(function (b) { b.removeAttribute('aria-disabled'); });
       }
     }
 
