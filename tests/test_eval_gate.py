@@ -236,25 +236,24 @@ def test_sample_collection_mismatch_is_refused(tmp_path):
     build.assert_not_called()
 
 
-@pytest.fixture
-def isolated_chroma(tmp_path, monkeypatch):
-    """The "ephemeral" eval client is chromadb.Client(is_persistent=True) with no path, so Chroma
-    writes under ./chroma and shares one cached client per settings: run it in tmp_path, fresh."""
-    from chromadb.api.client import SharedSystemClient
-
-    monkeypatch.chdir(tmp_path)
-    SharedSystemClient.clear_system_cache()
-    yield
-    SharedSystemClient.clear_system_cache()
-
-
-def test_exported_dataset_runs_ephemeral_and_records_the_gate(exported, tmp_path, offline_models, isolated_chroma):
+def test_exported_dataset_runs_ephemeral_and_records_the_gate(exported, tmp_path, offline_models, monkeypatch):
+    workdir = tmp_path / "cwd"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    used = []
+    real_build = run_eval.build_ephemeral_collection
+    monkeypatch.setattr(
+        run_eval, "build_ephemeral_collection", lambda samples, d: used.append(d) or real_build(samples, d)
+    )
     code, results = run_main(
         ["--dataset", str(exported), "--thresholds-file", str(FEEDBACK_THRESHOLDS), "--check-thresholds"], tmp_path
     )
     assert code == 0
     assert (results["ephemeral"], results["dataset_collection"], results["gate"]) == (True, "docs", GATE_INACTIVE)
     assert results["retrieval"]["recall@5"] == 1.0
+    # Issue #155: the dataset's contexts never land in ./chroma, and the run's own directory is gone.
+    assert not (workdir / "chroma").exists()
+    assert len(used) == 1 and not Path(used[0]).exists()
 
 
 def test_exported_dataset_runs_against_its_live_collection(exported, tmp_path, offline_models):

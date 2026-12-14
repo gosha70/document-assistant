@@ -62,7 +62,8 @@ into regression cases:
 5. **Gate** on it:
    `python -m eval.run_eval --dataset eval/datasets/feedback-<name>.json --collection <name> --thresholds-file eval/feedback_thresholds.yaml --check-thresholds`.
    `run_eval` refuses a dataset exported for a different collection. Without `--collection`
-   it builds an ephemeral collection from the dataset's own contexts.
+   it builds an ephemeral collection from the dataset's own contexts, in a temporary
+   directory that is removed after the run.
 
 Re-review the cases of a collection after re-ingesting it: passages that changed no longer
 match their frozen contexts, and live-collection recall drops.

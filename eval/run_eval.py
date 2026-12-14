@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import sys
+import tempfile
 import time
 import yaml
 
@@ -212,8 +213,12 @@ def _migrate_legacy_collections(backend, settings):
         logger.warning(f"Legacy collection migration check failed: {e}")
 
 
-def build_ephemeral_collection(samples: list[dict]) -> tuple:
-    """Build an in-memory Chroma collection from dataset contexts.
+def build_ephemeral_collection(samples: list[dict], persist_directory: str) -> tuple:
+    """Build a throwaway Chroma collection from dataset contexts under ``persist_directory``.
+
+    The caller owns the directory and removes it after the run. Without an explicit directory
+    Chroma would persist under ./chroma, the engine's default store, and keep the dataset's
+    contexts (real excerpts, for a feedback dataset) after the run (issue #155).
 
     Returns (backend, collection_name, retriever).
     """
@@ -229,7 +234,7 @@ def build_ephemeral_collection(samples: list[dict]) -> tuple:
 
     backend = ChromaBackend(
         embedding=embedding,
-        persist_directory=None,
+        persist_directory=persist_directory,
     )
 
     # Collect unique context chunks across all samples
@@ -530,7 +535,9 @@ def main():
         backend, col_name, retriever = build_live_retriever(args.collection)
     else:
         logger.info("Building ephemeral collection from dataset contexts")
-        backend, col_name, retriever = build_ephemeral_collection(samples)
+        # Removed when this object is cleaned up: at the end of main() or at interpreter exit.
+        ephemeral_dir = tempfile.TemporaryDirectory(prefix="eval_ephemeral_")
+        backend, col_name, retriever = build_ephemeral_collection(samples, ephemeral_dir.name)
 
     # Apply orchestrator feature flags to settings
     orchestrator = None
