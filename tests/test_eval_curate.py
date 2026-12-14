@@ -1,0 +1,430 @@
+"""eval.curate against a real feedback store (specs/rag-feedback-loop R7, AC 8)."""
+
+import json
+
+import pytest
+
+from eval import curate
+from eval.run_eval import load_dataset
+from src.utils import feedback_store as fs
+from src.utils.feedback_store import (
+    CASE_ACTIVE,
+    CASE_NEEDS_REVIEW,
+    CASE_RETIRED,
+    CURATION_PROMOTED,
+    CURATION_REJECTED,
+    OUTCOME_ANSWERED,
+    OUTCOME_NO_SOURCE,
+    FeedbackStore,
+)
+
+WAIT = 5.0
+OBSERVED = {
+    "status": "observed",
+    "value": {"model_name": "mini", "type": "huggingface", "embedding_strategy": "standard"},
+    "observed_at": "2026-12-13T00:00:00+00:00",
+    "cached": False,
+}
+UNKNOWN = {"status": "unknown", "value": None, "observed_at": "2026-12-13T00:00:00+00:00", "cached": False}
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "feedback.sqlite3"
+    store = FeedbackStore(path, timeout=1.0, queue_size=10, retention_days=0)
+    store.close(WAIT)
+    return path
+
+
+@pytest.fixture
+def store(db):
+    s = FeedbackStore(db, timeout=1.0, queue_size=10, retention_days=0)
+    yield s
+    s.close(WAIT)
+
+
+def add_query(
+    store,
+    query_id,
+    *,
+    outcome=OUTCOME_ANSWERED,
+    excerpts=("alpha passage", "beta passage"),
+    rating=None,
+    collection="docs",
+    history_used=False,
+    provenance=OBSERVED,
+    created_at=None,
+):
+    store.insert_query(
+        {
+            "query_id": query_id,
+            "created_at": created_at or fs.utc_now(),
+            "finalized_at": fs.utc_now(),
+            "endpoint": "chat",
+            "collection_name": collection,
+            "question": f"question {query_id}",
+            "history_used": history_used,
+            "history": [{"role": "user", "content": "earlier"}] if history_used else None,
+            "outcome": outcome,
+            "sources": [{"file": f"{i}.txt", "excerpt": e} for i, e in enumerate(excerpts)]
+            if outcome == OUTCOME_ANSWERED
+            else [],
+            "pipeline": {},
+            "provenance": {"collection_embedding": provenance},
+        }
+    )
+    if rating:
+        store.set_feedback(query_id, rating, None)
+
+
+def run(db, *argv):
+    return curate.main(["--db", str(db), *argv])
+
+
+def only_case(store):
+    [case] = store.list_cases()
+    return case
+
+
+def refused(db, capsys, *argv) -> str:
+    assert run(db, *argv) == curate.EXIT_REFUSED
+    return capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------- promote
+
+
+def test_up_rated_answer_keeps_its_cited_passages(store, db):
+    add_query(store, "q1", rating="up")
+    assert run(db, "promote", "q1", "--ground-truth", "Alpha.", "--note", "good") == 0
+    case = only_case(store)
+    assert case["contexts"] == ["alpha passage", "beta passage"]
+    assert (case["type"], case["status"], case["rating_at_review"]) == ("factual", CASE_ACTIVE, "up")
+    assert (case["question"], case["original_question"], case["ground_truth"]) == ("question q1",) * 2 + ("Alpha.",)
+    assert case["provenance"]["collection_embedding"] == OBSERVED
+    assert store.get_query("q1")["curation_status"] == CURATION_PROMOTED
+
+
+def test_sources_selects_a_subset(store, db):
+    add_query(store, "q1", rating="up")
+    assert run(db, "promote", "q1", "--sources", "2", "--type", "comparison") == 0
+    assert (only_case(store)["contexts"], only_case(store)["type"]) == (["beta passage"], "comparison")
+
+
+@pytest.mark.parametrize("spec", ["3", "0", "1,1", "x", ","])
+def test_bad_source_numbers_are_refused(store, db, capsys, spec):
+    add_query(store, "q1", rating="up")
+    assert "--sources" in refused(db, capsys, "promote", "q1", "--sources", spec)
+    assert store.list_cases() == []
+
+
+def test_unrated_answer_can_be_promoted_by_the_curator(store, db):
+    add_query(store, "q1")
+    assert run(db, "promote", "q1") == 0
+    assert only_case(store)["rating_at_review"] is None
+
+
+def test_down_rated_answer_needs_a_decision(store, db, capsys):
+    add_query(store, "q1", rating="down")
+    assert "--context-file" in refused(db, capsys, "promote", "q1")
+    assert "--context-file" in refused(db, capsys, "promote", "q1", "--sources", "1")
+
+
+def test_down_rated_answer_with_the_correct_passage(store, db, tmp_path):
+    add_query(store, "q1", rating="down")
+    correct = tmp_path / "correct.txt"
+    correct.write_text("  the right passage \n")
+    assert run(db, "promote", "q1", "--context-file", str(correct)) == 0
+    case = only_case(store)
+    assert (case["type"], case["contexts"], case["rating_at_review"]) == ("factual", ["the right passage"], "down")
+
+
+def test_down_rated_answer_as_distractors(store, db):
+    add_query(store, "q1", rating="down")
+    assert run(db, "promote", "q1", "--distractors", "--sources", "1") == 0
+    assert (only_case(store)["type"], only_case(store)["contexts"]) == ("negative", ["alpha passage"])
+
+
+@pytest.mark.parametrize("outcome", [OUTCOME_NO_SOURCE, "error", "incomplete"])
+def test_queries_without_citations_need_a_context_file(store, db, capsys, tmp_path, outcome):
+    add_query(store, "q1", outcome=outcome, rating="down")
+    assert "has none" in refused(db, capsys, "promote", "q1", "--distractors")
+    assert "--context-file" in refused(db, capsys, "promote", "q1")
+    passage = tmp_path / "p.txt"
+    passage.write_text("the passage")
+    assert run(db, "promote", "q1", "--context-file", str(passage)) == 0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--context-file", "PASSAGE", "--distractors"], ["--context-file", "PASSAGE", "--sources", "1"]],
+    ids=["with-distractors", "with-sources"],
+)
+def test_context_file_is_not_combined(store, db, capsys, tmp_path, extra):
+    add_query(store, "q1", rating="down")
+    passage = tmp_path / "p.txt"
+    passage.write_text("x")
+    extra = [str(passage) if a == "PASSAGE" else a for a in extra]
+    assert "do not combine" in refused(db, capsys, "promote", "q1", *extra)
+
+
+def test_type_and_distractors_must_agree(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    assert "--distractors" in refused(db, capsys, "promote", "q1", "--type", "negative")
+    assert "conflicts" in refused(db, capsys, "promote", "q1", "--distractors", "--type", "factual")
+
+
+def test_missing_or_empty_context_file_is_refused(store, db, capsys, tmp_path):
+    add_query(store, "q1", rating="down")
+    assert "cannot read" in refused(db, capsys, "promote", "q1", "--context-file", str(tmp_path / "nope.txt"))
+    empty = tmp_path / "empty.txt"
+    empty.write_text("   ")
+    assert "is empty" in refused(db, capsys, "promote", "q1", "--context-file", str(empty))
+
+
+def test_history_questions_need_a_standalone_rewrite(store, db, capsys):
+    add_query(store, "q1", rating="up", history_used=True)
+    assert "--question" in refused(db, capsys, "promote", "q1")
+    assert run(db, "promote", "q1", "--question", "What is alpha in Greek?") == 0
+    case = only_case(store)
+    assert (case["question"], case["original_question"], case["history_used"]) == (
+        "What is alpha in Greek?",
+        "question q1",
+        True,
+    )
+
+
+def test_second_promotion_points_to_review(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    assert "use review" in refused(db, capsys, "promote", "q1")
+
+
+def test_unknown_query_is_refused(db, capsys):
+    assert "unknown query" in refused(db, capsys, "promote", "nope")
+
+
+def test_missing_store_is_refused(tmp_path, capsys):
+    assert curate.main(["--db", str(tmp_path / "none.sqlite3"), "stats"]) == curate.EXIT_REFUSED
+    assert "no feedback store" in capsys.readouterr().err
+    assert not (tmp_path / "none.sqlite3").exists()
+
+
+# ----------------------------------------------------------------------------- reject, retire
+
+
+def test_reject_marks_the_query(store, db):
+    add_query(store, "q1")
+    assert run(db, "reject", "q1", "--note", "off topic") == 0
+    q = store.get_query("q1")
+    assert (q["curation_status"], q["curation_note"]) == (CURATION_REJECTED, "off topic")
+
+
+def test_reject_of_a_promoted_query_points_to_retire(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    assert "use retire" in refused(db, capsys, "reject", "q1")
+
+
+def test_retire_then_promote_again(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    assert run(db, "retire", case_id, "--note", "stale") == 0
+    assert store.get_case(case_id)["status"] == CASE_RETIRED
+    assert "already retired" in refused(db, capsys, "retire", case_id)
+    assert "retired" in refused(db, capsys, "review", case_id, "--accept")
+    assert run(db, "promote", "q1") == 0
+    assert len(store.list_cases()) == 2
+
+
+# ----------------------------------------------------------------------------- review
+
+
+def promoted_then_rerated(store, db, first, second, *promote_args):
+    add_query(store, "q1", rating=first)
+    assert run(db, "promote", "q1", *promote_args) == 0
+    store.set_feedback("q1", second, "changed my mind")
+    return only_case(store)
+
+
+def test_rating_change_puts_the_case_in_review_and_export_skips_it(store, db, capsys):
+    case = promoted_then_rerated(store, db, "up", "down")
+    assert (case["status"], case["pending_rating"]) == (CASE_NEEDS_REVIEW, "down")
+    assert "awaiting review" in refused(db, capsys, "export", "--collection", "docs")
+
+
+def test_accept_is_refused_for_a_down_vote_on_a_positive_case(store, db, capsys):
+    case = promoted_then_rerated(store, db, "up", "down")
+    assert "relabel" in refused(db, capsys, "review", case["case_id"], "--accept")
+
+
+def test_accept_takes_the_new_rating_and_keeps_the_content(store, db):
+    case = promoted_then_rerated(store, db, "down", "up", "--distractors")
+    assert run(db, "review", case["case_id"], "--accept") == 0
+    after = store.get_case(case["case_id"])
+    assert (after["status"], after["rating_at_review"], after["pending_rating"]) == (CASE_ACTIVE, "up", None)
+    assert (after["type"], after["contexts"]) == ("negative", case["contexts"])
+
+
+def test_accept_on_an_active_case_is_refused(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    assert "needs_review" in refused(db, capsys, "review", only_case(store)["case_id"], "--accept")
+
+
+def test_review_relabels_from_the_snapshot_after_the_query_is_purged(store, db, tmp_path):
+    add_query(store, "q1", rating="up", created_at="2000-01-01T00:00:00+00:00")
+    run(db, "promote", "q1")
+    store.set_feedback("q1", "down", "wrong")
+    case_id = only_case(store)["case_id"]
+    assert store.purge_older_than(30) == 1
+    assert store.get_query("q1") is None
+    correct = tmp_path / "correct.txt"
+    correct.write_text("the correct passage")
+    assert run(db, "review", case_id, "--context-file", str(correct), "--note", "fixed") == 0
+    after = store.get_case(case_id)
+    assert (after["status"], after["contexts"], after["rating_at_review"], after["note"]) == (
+        CASE_ACTIVE,
+        ["the correct passage"],
+        "down",
+        "fixed",
+    )
+
+
+def test_review_with_sources_keeps_the_rule_for_down_votes(store, db, capsys):
+    case = promoted_then_rerated(store, db, "up", "down")
+    assert "--context-file" in refused(db, capsys, "review", case["case_id"], "--sources", "1")
+    assert run(db, "review", case["case_id"], "--distractors", "--sources", "2") == 0
+    after = store.get_case(case["case_id"])
+    assert (after["type"], after["contexts"], after["status"]) == ("negative", ["beta passage"], CASE_ACTIVE)
+
+
+def test_review_question_rewrite(store, db):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    assert run(db, "review", case_id, "--question", "Better question?") == 0
+    assert store.get_case(case_id)["question"] == "Better question?"
+
+
+def test_review_needs_an_action_and_accept_stands_alone(store, db, capsys):
+    case = promoted_then_rerated(store, db, "up", "down")
+    assert "nothing to do" in refused(db, capsys, "review", case["case_id"])
+    assert "alone" in refused(db, capsys, "review", case["case_id"], "--accept", "--sources", "1")
+    assert run(db, "review", case["case_id"], "--retire") == 0
+    assert store.get_case(case["case_id"])["status"] == CASE_RETIRED
+
+
+# ----------------------------------------------------------------------------- export
+
+
+def test_export_writes_active_cases_in_the_baseline_schema(store, db, tmp_path, capsys):
+    add_query(store, "q1", rating="up")
+    add_query(store, "q2", rating="down")
+    add_query(store, "q3", rating="up", collection="other")
+    run(db, "promote", "q1")
+    run(db, "promote", "q2", "--distractors")
+    run(db, "promote", "q3")
+    out = tmp_path / "out" / "feedback-docs.json"
+    assert run(db, "export", "--collection", "docs", "--out", str(out)) == 0
+    data = load_dataset(out)
+    assert [s["query_id"] for s in data["samples"]] == ["q1", "q2"]
+    assert [s["type"] for s in data["samples"]] == ["factual", "negative"]
+    assert {s["origin"] for s in data["samples"]} == {"feedback"}
+    meta = data["metadata"]
+    assert (meta["collection"], meta["case_count"], meta["skipped_needs_review"]) == ("docs", 2, 0)
+    assert meta["collection_embedding"] == [OBSERVED["value"]]
+    assert (meta["unknown_provenance_count"], meta["mixed_provenance"]) == (0, False)
+    assert not out.with_name(out.name + ".tmp").exists()
+    assert "Exported 2 case(s)" in capsys.readouterr().out
+
+
+def test_export_default_path_is_sanitised(store, db, monkeypatch, tmp_path):
+    monkeypatch.setattr(curate, "DATASETS_DIR", tmp_path)
+    add_query(store, "q1", rating="up", collection="team/docs v2")
+    run(db, "promote", "q1")
+    assert run(db, "export", "--collection", "team/docs v2") == 0
+    assert (tmp_path / "feedback-team_docs_v2.json").is_file()
+
+
+def test_export_with_no_active_cases_is_refused(store, db, capsys):
+    add_query(store, "q1")
+    assert "no active cases" in refused(db, capsys, "export", "--collection", "docs")
+
+
+def test_unknown_provenance_needs_its_flag(store, db, capsys, tmp_path):
+    add_query(store, "q1", rating="up", provenance=UNKNOWN)
+    run(db, "promote", "q1")
+    out = tmp_path / "f.json"
+    assert "--allow-unknown-provenance" in refused(db, capsys, "export", "--collection", "docs", "--out", str(out))
+    assert not out.exists()
+    assert run(db, "export", "--collection", "docs", "--out", str(out), "--allow-unknown-provenance") == 0
+    assert json.loads(out.read_text())["metadata"]["unknown_provenance_count"] == 1
+
+
+def test_mixed_provenance_needs_its_flag(store, db, capsys, tmp_path):
+    other = {**OBSERVED, "value": {**OBSERVED["value"], "model_name": "large"}}
+    add_query(store, "q1", rating="up")
+    add_query(store, "q2", rating="up", provenance=other)
+    run(db, "promote", "q1")
+    run(db, "promote", "q2")
+    out = tmp_path / "f.json"
+    assert "--allow-mixed-provenance" in refused(db, capsys, "export", "--collection", "docs", "--out", str(out))
+    assert run(db, "export", "--collection", "docs", "--out", str(out), "--allow-mixed-provenance") == 0
+    meta = json.loads(out.read_text())["metadata"]
+    assert meta["mixed_provenance"] is True and len(meta["collection_embedding"]) == 2
+
+
+# ----------------------------------------------------------------------------- stats, list, show, cases
+
+
+def test_stats_reports_the_quality_signals(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    add_query(store, "q2", rating="down")
+    add_query(store, "q3", outcome=OUTCOME_NO_SOURCE)
+    store._run(
+        lambda conn: conn.execute(
+            """UPDATE queries SET pipeline = '{"corrective_triggered": true, "verified": false}' WHERE query_id = 'q2'"""
+        )
+    )
+    run(db, "promote", "q1")
+    capsys.readouterr()
+    assert run(db, "stats") == 0
+    out = capsys.readouterr().out
+    assert "Queries (all time): 3" in out
+    assert "no_source        1  33.3%" in out
+    assert "up 1  down 1  thumbs-up rate 50.0%" in out
+    assert "Corrective retrieval: 1 (33.3%)" in out
+    assert "Verification failed: 1 of 1 verified (100.0%)" in out
+    assert "Eval cases: active 1, needs_review 0, retired 0" in out
+    assert run(db, "stats", "--since", "1", "--collection", "other") == 0
+    assert "Queries (last 1 days, collection other): 0" in capsys.readouterr().out
+
+
+def test_list_filters_and_show(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    add_query(store, "q2", rating="down")
+    capsys.readouterr()
+    assert run(db, "list", "--rating", "down") == 0
+    out = capsys.readouterr().out
+    assert "q2" in out and "q1" not in out
+    assert run(db, "list", "--status", "rejected") == 0
+    assert "No matching queries." in capsys.readouterr().out
+    assert run(db, "show", "q1") == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert [s["n"] for s in shown["sources"]] == [1, 2]
+    assert shown["open_case"] is None
+
+
+def test_cases_and_show_case(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    capsys.readouterr()
+    assert run(db, "cases", "--status", "active") == 0
+    assert case_id in capsys.readouterr().out
+    assert run(db, "show", "--case", case_id) == 0
+    assert json.loads(capsys.readouterr().out)["contexts"][0] == {"n": 1, "text": "alpha passage"}
+    assert run(db, "cases", "--status", "retired") == 0
+    assert "No matching cases." in capsys.readouterr().out

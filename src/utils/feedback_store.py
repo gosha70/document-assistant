@@ -44,6 +44,12 @@ OUTCOME_INCOMPLETE = "incomplete"
 CASE_ACTIVE = "active"
 CASE_NEEDS_REVIEW = "needs_review"
 CASE_RETIRED = "retired"
+CASE_STATUSES = (CASE_ACTIVE, CASE_NEEDS_REVIEW, CASE_RETIRED)
+
+CURATION_NEW = "new"
+CURATION_PROMOTED = "promoted"
+CURATION_REJECTED = "rejected"
+CURATION_STATUSES = (CURATION_NEW, CURATION_PROMOTED, CURATION_REJECTED)
 
 # The write path schedules a retention purge at most this often.
 PURGE_INTERVAL_SECONDS = 3600.0
@@ -53,6 +59,25 @@ _WARN_INTERVAL_SECONDS = 60.0
 _WRITER_POLL_SECONDS = 0.1
 
 _JSON_COLUMNS = ("history", "sources", "pipeline", "provenance")
+_CASE_JSON_COLUMNS = ("contexts", "provenance")
+_CASE_COLUMNS = (
+    "case_id",
+    "query_id",
+    "collection_name",
+    "question",
+    "original_question",
+    "history_used",
+    "type",
+    "contexts",
+    "ground_truth",
+    "rating_at_review",
+    "provenance",
+    "status",
+    "reviewed_at",
+    "note",
+    "pending_rating",
+    "pending_comment",
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS queries (
@@ -382,6 +407,175 @@ class FeedbackStore:
             return True
 
         return self._run(write)
+
+    # ------------------------------------------------------------------ curation (eval.curate)
+
+    @staticmethod
+    def _query_filters(
+        since: Optional[str], collection: Optional[str], alias: str = "q"
+    ) -> tuple[list[str], list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            clauses.append(f"{alias}.created_at >= ?")
+            params.append(since)
+        if collection is not None:
+            clauses.append(f"{alias}.collection_name = ?")
+            params.append(collection)
+        return clauses, params
+
+    def list_queries(
+        self,
+        *,
+        rating: Optional[str] = None,
+        outcome: Optional[str] = None,
+        collection: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Newest first: query id, time, collection, outcome, rating, curation status, question."""
+        clauses, params = self._query_filters(None, collection)
+        if rating is not None:
+            clauses.append("f.rating = ?")
+            params.append(rating)
+        if outcome is not None:
+            clauses.append("q.outcome = ?")
+            params.append(outcome)
+        if status is not None:
+            clauses.append("q.curation_status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            "SELECT q.query_id, q.created_at, q.collection_name, q.outcome, f.rating, q.curation_status, "
+            "q.question FROM queries q LEFT JOIN feedback f USING (query_id) "
+            f"{where} ORDER BY q.created_at DESC LIMIT ?"  # nosec B608 - fixed clauses, bound values
+        )
+        params.append(limit)
+        return self._run(lambda conn: [dict(r) for r in conn.execute(sql, params)])
+
+    def stats(self, *, since: Optional[str] = None, collection: Optional[str] = None) -> dict[str, Any]:
+        """Counts behind ``curate stats``: outcomes, ratings, pipeline signals and cases."""
+        clauses, params = self._query_filters(since, collection)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        def read(conn: sqlite3.Connection) -> dict[str, Any]:
+            outcomes = dict(
+                conn.execute(
+                    f"SELECT q.outcome, COUNT(*) FROM queries q {where} GROUP BY q.outcome",  # nosec B608
+                    params,
+                ).fetchall()
+            )
+            ratings = dict(
+                conn.execute(
+                    "SELECT f.rating, COUNT(*) FROM queries q JOIN feedback f USING (query_id) "
+                    f"{where} GROUP BY f.rating",  # nosec B608 - fixed clauses, bound values
+                    params,
+                ).fetchall()
+            )
+            signals = conn.execute(
+                "SELECT "
+                "COALESCE(SUM(json_extract(q.pipeline, '$.corrective_triggered') = 1), 0), "
+                "COALESCE(SUM(json_extract(q.pipeline, '$.verified') = 0), 0), "
+                "COALESCE(SUM(json_extract(q.pipeline, '$.verified') IS NOT NULL), 0) "
+                f"FROM queries q {where}",  # nosec B608 - fixed clauses, bound values
+                params,
+            ).fetchone()
+            case_where = "WHERE collection_name = ?" if collection is not None else ""
+            cases = dict(
+                conn.execute(
+                    f"SELECT status, COUNT(*) FROM eval_cases {case_where} GROUP BY status",  # nosec B608
+                    [collection] if collection is not None else [],
+                ).fetchall()
+            )
+            return {
+                "outcomes": outcomes,
+                "ratings": ratings,
+                "corrective_triggered": signals[0],
+                "verification_failed": signals[1],
+                "verification_ran": signals[2],
+                "cases": cases,
+            }
+
+        return self._run(read)
+
+    def set_curation_status(self, query_id: str, status: str, note: Optional[str]) -> None:
+        self._run(
+            lambda conn: conn.execute(
+                "UPDATE queries SET curation_status = ?, curation_note = ? WHERE query_id = ?",
+                (status, note, query_id),
+            )
+        )
+
+    @staticmethod
+    def _case_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        for column in _CASE_JSON_COLUMNS:
+            data[column] = json.loads(data[column])
+        data["history_used"] = bool(data["history_used"])
+        return data
+
+    def get_case(self, case_id: str) -> Optional[dict[str, Any]]:
+        def read(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+            row = conn.execute("SELECT * FROM eval_cases WHERE case_id = ?", (case_id,)).fetchone()
+            return self._case_from_row(row) if row is not None else None
+
+        return self._run(read)
+
+    def open_case_for(self, query_id: str) -> Optional[dict[str, Any]]:
+        """The query's non-retired case, if any."""
+
+        def read(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+            row = conn.execute(
+                "SELECT * FROM eval_cases WHERE query_id = ? AND status != ?", (query_id, CASE_RETIRED)
+            ).fetchone()
+            return self._case_from_row(row) if row is not None else None
+
+        return self._run(read)
+
+    def list_cases(
+        self, *, status: Optional[str] = None, collection: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """Cases ordered by review time, oldest first."""
+        clauses, params = [], []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if collection is not None:
+            clauses.append("collection_name = ?")
+            params.append(collection)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM eval_cases {where} ORDER BY reviewed_at, case_id"  # nosec B608 - fixed clauses
+        return self._run(lambda conn: [self._case_from_row(r) for r in conn.execute(sql, params)])
+
+    def promote(self, case: dict[str, Any]) -> None:
+        """Insert a frozen case and mark its query promoted, in one transaction."""
+        row = {column: case.get(column) for column in _CASE_COLUMNS}
+        for column in _CASE_JSON_COLUMNS:
+            row[column] = json.dumps(row[column])
+        row["history_used"] = int(bool(row["history_used"]))
+        placeholders = ", ".join(f":{column}" for column in _CASE_COLUMNS)
+        # Column names come from _CASE_COLUMNS (code constants); every value is a bound parameter.
+        sql = f"INSERT INTO eval_cases ({', '.join(_CASE_COLUMNS)}) VALUES ({placeholders})"  # nosec B608
+
+        def write(conn: sqlite3.Connection) -> None:
+            conn.execute(sql, row)
+            conn.execute(
+                "UPDATE queries SET curation_status = ? WHERE query_id = ?", (CURATION_PROMOTED, row["query_id"])
+            )
+
+        self._run(write)
+
+    def update_case(self, case_id: str, fields: dict[str, Any]) -> None:
+        unknown = set(fields) - set(_CASE_COLUMNS) - {"case_id"}
+        if unknown or "case_id" in fields:
+            raise ValueError(f"not updatable case columns: {sorted(unknown | ({'case_id'} & set(fields)))}")
+        values = {k: (json.dumps(v) if k in _CASE_JSON_COLUMNS else v) for k, v in fields.items()}
+        if "history_used" in values:
+            values["history_used"] = int(bool(values["history_used"]))
+        assignments = ", ".join(f"{column} = :{column}" for column in sorted(values))
+        # Column names are checked against _CASE_COLUMNS above; every value is a bound parameter.
+        sql = f"UPDATE eval_cases SET {assignments} WHERE case_id = :case_id"  # nosec B608
+        self._run(lambda conn: conn.execute(sql, {**values, "case_id": case_id}))
 
     # ------------------------------------------------------------------ retention
 
