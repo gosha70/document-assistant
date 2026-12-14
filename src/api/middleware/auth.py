@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 PUBLIC_PATHS = {"/health", "/ready", "/status", "/docs", "/openapi.json", "/redoc"}
 
 # Routes that require at least user-level auth
-USER_PATH_PREFIXES = ("/chat", "/ingest")
+USER_PATH_PREFIXES = ("/chat", "/ingest", "/feedback")
 
 # Routes that require admin-level auth
 ADMIN_PATH_PREFIX = "/admin"

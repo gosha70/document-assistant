@@ -49,6 +49,9 @@ def _truncate_context(documents: list[Document], max_chars: int) -> list[Documen
     return result
 
 
+QA_PROMPT_NAME = "qa"
+
+
 def load_prompt(name: str, template_type: str = "generic", use_history: bool = False) -> PromptTemplate:
     """Load a prompt template from a YAML file in prompts/."""
     path = _PROMPTS_DIR / f"{name}.yaml"
@@ -85,7 +88,7 @@ class Generator:
         self,
         llm: Any,
         system_prompt: str = "",
-        prompt_name: str = "qa",
+        prompt_name: str = QA_PROMPT_NAME,
         template_type: str = "generic",
         use_history: bool = False,
     ):

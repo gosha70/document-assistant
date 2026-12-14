@@ -11,7 +11,7 @@ from src.config.settings import get_settings
 from src.rag.vectorstore import VectorStoreBackend
 from src.rag.retrieval import Retriever
 from src.rag.reranking import Reranker, NoOpReranker
-from src.rag.generation import Generator
+from src.rag.generation import QA_PROMPT_NAME, Generator
 from src.rag.orchestrator import QueryOrchestrator
 from src.rag.embeddings import EmbeddingAdapter
 
@@ -91,7 +91,7 @@ def get_generator(template_type: str = "generic", use_history: bool = False) -> 
     return Generator(
         llm=_llm,
         system_prompt=settings.system_prompt,
-        prompt_name="qa",
+        prompt_name=QA_PROMPT_NAME,
         template_type=template_type,
         use_history=use_history,
     )

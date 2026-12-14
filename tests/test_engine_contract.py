@@ -231,7 +231,7 @@ def test_min_score_filters_sources(client):
 def test_min_score_dropping_everything_answers_without_sources(client):
     deps._reranker = make_reranker()
     data = client.post("/chat", json={"question": QUESTION, "min_score": 0.999}).json()
-    assert data == {"answer": NO_DOCS_ANSWER, "sources": [], "metadata": {}}
+    assert data == {"answer": NO_DOCS_ANSWER, "sources": [], "metadata": {}, "query_id": None}
 
 
 def test_config_min_score_applies_when_the_request_omits_it(client):
@@ -619,7 +619,7 @@ def test_empty_stream_payloads_keep_their_wire_format(client, backend):
     lines = [line for line in client.post("/chat/stream", json={"question": QUESTION}).text.splitlines() if line]
     assert lines == [
         f'data: {{"type": "token", "content": "{NO_DOCS_ANSWER}"}}',
-        'data: {"type": "sources", "sources": []}',
+        'data: {"type": "sources", "sources": [], "query_id": null}',
         "data: [DONE]",
     ]
 

@@ -1,0 +1,475 @@
+"""SQLite store for captured queries, user feedback and curated eval cases (specs/rag-feedback-loop).
+
+Writes made on a request's behalf before its ``query_id`` is returned (``insert_query``) are
+synchronous, so a ``query_id`` is only ever handed out for a row that exists. Finalization
+writes go through one dedicated writer thread with a bounded FIFO queue, outside AnyIO's
+shared worker pool, so blocked model work cannot starve them (spec R2.6). They are best
+effort: a full queue, a failed write or a shutdown leaves the row as inserted, and every such
+loss is reported through ``on_write_error``.
+
+Each call opens its own connection; ``timeout`` is SQLite's busy timeout and bounds lock waits
+only, not the total duration of a write.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import queue
+import sqlite3
+import stat
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from src.config.settings import FeedbackSettings, get_settings
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+
+ENDPOINT_CHAT = "chat"
+ENDPOINT_CHAT_STREAM = "chat_stream"
+
+OUTCOME_ANSWERED = "answered"
+OUTCOME_NO_SOURCE = "no_source"
+OUTCOME_ERROR = "error"
+OUTCOME_INCOMPLETE = "incomplete"
+
+CASE_ACTIVE = "active"
+CASE_NEEDS_REVIEW = "needs_review"
+CASE_RETIRED = "retired"
+
+# The write path schedules a retention purge at most this often.
+PURGE_INTERVAL_SECONDS = 3600.0
+# Repeated warnings of one kind are logged at most this often.
+_WARN_INTERVAL_SECONDS = 60.0
+# How often the writer wakes to check for shutdown while its queue is empty.
+_WRITER_POLL_SECONDS = 0.1
+
+_JSON_COLUMNS = ("history", "sources", "pipeline", "provenance")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS queries (
+    query_id        TEXT PRIMARY KEY,
+    created_at      TEXT NOT NULL,
+    finalized_at    TEXT,
+    endpoint        TEXT NOT NULL,
+    collection_name TEXT,
+    template_type   TEXT,
+    top_k           INTEGER,
+    min_score       REAL,
+    question        TEXT NOT NULL,
+    history_used    INTEGER NOT NULL,
+    history         TEXT,
+    answer          TEXT,
+    outcome         TEXT NOT NULL,
+    error_code      TEXT,
+    latency_ms      INTEGER,
+    sources         TEXT NOT NULL,
+    pipeline        TEXT NOT NULL,
+    provenance      TEXT NOT NULL,
+    curation_status TEXT NOT NULL DEFAULT 'new',
+    curation_note   TEXT
+);
+CREATE INDEX IF NOT EXISTS queries_created_at ON queries (created_at);
+CREATE TABLE IF NOT EXISTS feedback (
+    query_id   TEXT PRIMARY KEY REFERENCES queries (query_id) ON DELETE CASCADE,
+    rating     TEXT NOT NULL,
+    comment    TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eval_cases (
+    case_id           TEXT PRIMARY KEY,
+    query_id          TEXT NOT NULL,
+    collection_name   TEXT,
+    question          TEXT NOT NULL,
+    original_question TEXT NOT NULL,
+    history_used      INTEGER NOT NULL,
+    type              TEXT NOT NULL,
+    contexts          TEXT NOT NULL,
+    ground_truth      TEXT,
+    rating_at_review  TEXT,
+    provenance        TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    reviewed_at       TEXT NOT NULL,
+    note              TEXT,
+    pending_rating    TEXT,
+    pending_comment   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS eval_cases_one_open_case_per_query
+    ON eval_cases (query_id) WHERE status != 'retired';
+"""
+
+_QUERY_COLUMNS = (
+    "query_id",
+    "created_at",
+    "finalized_at",
+    "endpoint",
+    "collection_name",
+    "template_type",
+    "top_k",
+    "min_score",
+    "question",
+    "history_used",
+    "history",
+    "answer",
+    "outcome",
+    "error_code",
+    "latency_ms",
+    "sources",
+    "pipeline",
+    "provenance",
+)
+
+# Columns a finalization may set (the claimed outcome and what was known at that point).
+FINALIZE_COLUMNS = frozenset({"finalized_at", "answer", "outcome", "error_code", "latency_ms", "sources", "pipeline"})
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class _Warner:
+    """Rate-limited warnings, one stream per key."""
+
+    def __init__(self, interval: float):
+        self._interval = interval
+        self._last: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def warn(self, key: str, message: str, *args: Any) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last.get(key, float("-inf")) < self._interval:
+                return
+            self._last[key] = now
+        logger.warning(message, *args)
+
+
+class _Writer:
+    """One daemon thread draining a bounded FIFO queue of write callables."""
+
+    def __init__(self, queue_size: int, on_error: Callable[[str, BaseException | None], None]):
+        self._queue: queue.Queue[Callable[[], object]] = queue.Queue(maxsize=queue_size)
+        self._on_error = on_error
+        self._closed = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="feedback-writer", daemon=True)
+        self._thread.start()
+
+    def submit(self, write: Callable[[], object]) -> bool:
+        if self._closed.is_set():
+            self._on_error("writer_closed", None)
+            return False
+        try:
+            self._queue.put_nowait(write)
+        except queue.Full:
+            self._on_error("queue_full", None)
+            return False
+        return True
+
+    def _run(self) -> None:
+        while not self._closed.is_set():
+            try:
+                write = self._queue.get(timeout=_WRITER_POLL_SECONDS)
+            except queue.Empty:
+                continue
+            # A write stays unfinished from put() to task_done(), so wait_idle() and close()
+            # account for it even between get() and the start of the write.
+            try:
+                if self._closed.is_set():
+                    self._on_error("dropped_at_shutdown", None)
+                    continue
+                write()
+            except Exception as e:
+                self._on_error("write_failed", e)
+            finally:
+                self._queue.task_done()
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Block until every submitted write has run or been dropped; False on timeout."""
+        deadline = time.monotonic() + timeout
+        done = self._queue.all_tasks_done
+        with done:
+            while self._queue.unfinished_tasks:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                done.wait(min(remaining, _WRITER_POLL_SECONDS))
+        return True
+
+    def close(self, grace: float) -> int:
+        """Drain for up to ``grace`` seconds, then stop; returns the writes dropped unstarted.
+
+        A write still running when the grace expires is not interrupted: it completes (or
+        fails, and is reported) on the daemon thread.
+        """
+        self.wait_idle(grace)
+        self._closed.set()
+        dropped = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._queue.task_done()
+            dropped += 1
+            self._on_error("dropped_at_shutdown", None)
+        return dropped
+
+
+class FeedbackStore:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        timeout: float,
+        queue_size: int,
+        retention_days: int,
+        on_write_error: Callable[[], None] = lambda: None,
+    ):
+        self._path = Path(db_path)
+        self._timeout = timeout
+        self._retention_days = retention_days
+        self._on_write_error = on_write_error
+        self._warner = _Warner(_WARN_INTERVAL_SECONDS)
+        self._purge_lock = threading.Lock()
+        self._last_purge = time.monotonic()
+        self._prepare_file()
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(_SCHEMA)
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.commit()
+        finally:
+            conn.close()
+        self._writer = _Writer(queue_size, self.report_write_error)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    # ------------------------------------------------------------------ setup
+
+    def _prepare_file(self) -> None:
+        parent = self._path.parent
+        if not parent.exists():
+            parent.mkdir(parents=True, mode=DIR_MODE)
+            os.chmod(parent, DIR_MODE)  # mkdir's mode is masked by the umask
+        elif parent.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            logger.warning("feedback store directory %s is accessible to other users", parent)
+        fd = os.open(self._path, os.O_CREAT | os.O_RDWR, FILE_MODE)
+        os.close(fd)
+        os.chmod(self._path, FILE_MODE)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, timeout=self._timeout)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
+
+    def _run(self, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+        conn = self._connect()
+        try:
+            with conn:
+                return fn(conn)
+        finally:
+            conn.close()
+
+    def report_write_error(self, reason: str, error: BaseException | None) -> None:
+        self._on_write_error()
+        if error is None:
+            self._warner.warn(reason, "feedback store write lost (%s)", reason)
+        else:
+            self._warner.warn(reason, "feedback store write failed (%s): %s", reason, error)
+
+    # ------------------------------------------------------------------ queries
+
+    def insert_query(self, record: dict[str, Any]) -> None:
+        """Insert one query row synchronously; raises on failure."""
+        row = {column: record.get(column) for column in _QUERY_COLUMNS}
+        for column in _JSON_COLUMNS:
+            if row[column] is not None:
+                row[column] = json.dumps(row[column])
+        row["history_used"] = int(bool(row["history_used"]))
+        placeholders = ", ".join(f":{column}" for column in _QUERY_COLUMNS)
+        # Column names come from _QUERY_COLUMNS (code constants); every value is a bound parameter.
+        sql = f"INSERT INTO queries ({', '.join(_QUERY_COLUMNS)}) VALUES ({placeholders})"  # nosec B608
+        self._run(lambda conn: conn.execute(sql, row))
+        self._maybe_schedule_purge()
+
+    def enqueue_finalize(self, query_id: str, fields: dict[str, Any]) -> bool:
+        """Queue the single finalization UPDATE of a pending row; False if it was dropped."""
+        unknown = set(fields) - FINALIZE_COLUMNS
+        if unknown:
+            raise ValueError(f"not finalization columns: {sorted(unknown)}")
+        values = {k: (json.dumps(v) if k in _JSON_COLUMNS and v is not None else v) for k, v in fields.items()}
+        assignments = ", ".join(f"{column} = :{column}" for column in sorted(values))
+        # Column names are checked against FINALIZE_COLUMNS above; every value is a bound parameter.
+        sql = f"UPDATE queries SET {assignments} WHERE query_id = :query_id AND finalized_at IS NULL"  # nosec B608
+        params = {**values, "query_id": query_id}
+        return self._writer.submit(lambda: self._run(lambda conn: conn.execute(sql, params)))
+
+    def get_query(self, query_id: str) -> Optional[dict[str, Any]]:
+        def read(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+            row = conn.execute("SELECT * FROM queries WHERE query_id = ?", (query_id,)).fetchone()
+            if row is None:
+                return None
+            data = dict(row)
+            for column in _JSON_COLUMNS:
+                if data[column] is not None:
+                    data[column] = json.loads(data[column])
+            data["history_used"] = bool(data["history_used"])
+            fb = conn.execute("SELECT rating, comment, updated_at FROM feedback WHERE query_id = ?", (query_id,))
+            feedback = fb.fetchone()
+            data["feedback"] = dict(feedback) if feedback else None
+            return data
+
+        return self._run(read)
+
+    # ------------------------------------------------------------------ feedback
+
+    def set_feedback(self, query_id: str, rating: str, comment: Optional[str]) -> bool:
+        """Store (or replace) the rating of a query; False when the query does not exist.
+
+        Keeps the query's open eval case in step (spec R4.2): its frozen content is never
+        touched, only ``status`` and the ``pending_*`` fields.
+        """
+
+        def write(conn: sqlite3.Connection) -> bool:
+            if conn.execute("SELECT 1 FROM queries WHERE query_id = ?", (query_id,)).fetchone() is None:
+                return False
+            previous = conn.execute("SELECT rating FROM feedback WHERE query_id = ?", (query_id,)).fetchone()
+            now = utc_now()
+            conn.execute(
+                "INSERT INTO feedback (query_id, rating, comment, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (query_id) DO UPDATE SET rating = excluded.rating, comment = excluded.comment, "
+                "updated_at = excluded.updated_at",
+                (query_id, rating, comment, now, now),
+            )
+            case = conn.execute(
+                "SELECT case_id, rating_at_review FROM eval_cases WHERE query_id = ? AND status != ?",
+                (query_id, CASE_RETIRED),
+            ).fetchone()
+            if case is None:
+                return True
+            if rating != case["rating_at_review"]:
+                conn.execute(
+                    "UPDATE eval_cases SET status = ?, pending_rating = ?, pending_comment = ? WHERE case_id = ?",
+                    (CASE_NEEDS_REVIEW, rating, comment, case["case_id"]),
+                )
+            elif previous is not None and previous["rating"] != rating:
+                conn.execute(
+                    "UPDATE eval_cases SET status = ?, pending_rating = NULL, pending_comment = NULL WHERE case_id = ?",
+                    (CASE_ACTIVE, case["case_id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE eval_cases SET pending_comment = ? WHERE case_id = ?",
+                    (comment, case["case_id"]),
+                )
+            return True
+
+        return self._run(write)
+
+    # ------------------------------------------------------------------ retention
+
+    def purge_older_than(self, days: int) -> int:
+        """Delete query and feedback rows older than ``days``; eval cases are kept. Returns rows deleted."""
+        if days <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+        def purge(conn: sqlite3.Connection) -> int:
+            conn.execute(
+                "DELETE FROM feedback WHERE query_id IN (SELECT query_id FROM queries WHERE created_at < ?)",
+                (cutoff,),
+            )
+            return conn.execute("DELETE FROM queries WHERE created_at < ?", (cutoff,)).rowcount
+
+        deleted = self._run(purge)
+        if deleted:
+            logger.info("feedback store: purged %d query rows older than %d days", deleted, days)
+        return deleted
+
+    def _maybe_schedule_purge(self) -> None:
+        if self._retention_days <= 0:
+            return
+        now = time.monotonic()
+        with self._purge_lock:
+            if now - self._last_purge < PURGE_INTERVAL_SECONDS:
+                return
+            self._last_purge = now
+        self._writer.submit(lambda: self.purge_older_than(self._retention_days))
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until every queued write has run (tests and shutdown)."""
+        return self._writer.wait_idle(timeout)
+
+    def close(self, grace: float) -> int:
+        """Stop the writer after up to ``grace`` seconds of draining; returns writes dropped."""
+        return self._writer.close(grace)
+
+
+_store: Optional[FeedbackStore] = None
+_store_lock = threading.Lock()
+_unavailable_warner = _Warner(_WARN_INTERVAL_SECONDS)
+
+
+def report_store_unavailable(error: BaseException) -> None:
+    """Count and (rate-limited) log a store that could not be opened; capture is skipped."""
+    from src.utils.metrics import get_metrics_collector
+
+    get_metrics_collector().record_feedback_write_error()
+    _unavailable_warner.warn("unavailable", "feedback store unavailable, query not captured: %s", error)
+
+
+def build_feedback_store(settings: FeedbackSettings) -> FeedbackStore:
+    from src.utils.metrics import get_metrics_collector
+
+    return FeedbackStore(
+        Path(settings.db_path),
+        timeout=settings.db_timeout_seconds,
+        queue_size=settings.writer_queue_size,
+        retention_days=settings.retention_days,
+        on_write_error=get_metrics_collector().record_feedback_write_error,
+    )
+
+
+def get_feedback_store() -> Optional[FeedbackStore]:
+    """The process-wide store, or ``None`` when ``feedback.enabled`` is false (no file is created).
+
+    Raises when the store cannot be opened (e.g. an unwritable ``db_path``); the next call retries.
+    """
+    global _store
+    settings = get_settings().feedback
+    if not settings.enabled:
+        return None
+    with _store_lock:
+        if _store is None:
+            _store = build_feedback_store(settings)
+        return _store
+
+
+def reset_feedback_store(grace: Optional[float] = None) -> None:
+    """Close and forget the process-wide store (shutdown and tests)."""
+    global _store
+    with _store_lock:
+        store, _store = _store, None
+    if store is not None:
+        if grace is None:
+            grace = get_settings().feedback.writer_shutdown_grace_seconds
+        store.close(grace)

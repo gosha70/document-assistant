@@ -35,6 +35,8 @@ class MetricsCollector:
         self._retrieval_total_latency = 0.0
         # Ingest
         self._ingest_doc_count = 0
+        # Query-capture writes that were dropped or failed (feedback store)
+        self._feedback_write_errors = 0
         # Windowed event counters (timestamp deques)
         self._ingest_error_timestamps: deque[float] = deque(maxlen=_MAX_EVENT_ENTRIES)
         self._retrieval_no_source_timestamps: deque[float] = deque(maxlen=_MAX_EVENT_ENTRIES)
@@ -58,6 +60,10 @@ class MetricsCollector:
         with self._lock:
             self._retrieval_count += 1
             self._retrieval_total_latency += latency
+
+    def record_feedback_write_error(self) -> None:
+        with self._lock:
+            self._feedback_write_errors += 1
 
     def record_ingest(self, doc_count: int) -> None:
         with self._lock:
@@ -116,6 +122,7 @@ class MetricsCollector:
                 "ingest_total_docs": self._ingest_doc_count,
                 "ingest_error_count": len(self._ingest_error_timestamps),
                 "retrieval_no_source_count": len(self._retrieval_no_source_timestamps),
+                "feedback_write_errors": self._feedback_write_errors,
             }
 
     def get_process_stats(self) -> dict:

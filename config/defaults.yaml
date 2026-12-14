@@ -134,6 +134,32 @@ reporting:
   interval_seconds: 3600
   max_snapshots: 24
 
+# Query capture and user feedback for the evaluation loop (specs/rag-feedback-loop).
+# Off by default: when on, user questions, chat history and document excerpts are stored on disk.
+feedback:
+  enabled: false
+  # SQLite file; relative paths resolve against the working directory. Its directory is
+  # created with mode 0700 when missing, the file with mode 0600. In the Docker image the
+  # default resolves to /app/data, which the non-root user cannot create: point it at a
+  # writable volume (otherwise chat keeps working and nothing is captured).
+  db_path: "data/feedback.sqlite3"
+  # Query and feedback rows older than this are deleted (0 = keep forever). Curated eval
+  # cases are never deleted by retention.
+  retention_days: 30
+  store_answer: true
+  store_history: true
+  max_comment_chars: 2000
+  # Stored prefix of each cited chunk (the engine exposes at most 500 characters).
+  excerpt_chars: 500
+  # How long a collection's stored embedding provenance is reused before it is read again.
+  provenance_cache_seconds: 60
+  # SQLite busy timeout: bounds lock waits only, not the total time of a write.
+  db_timeout_seconds: 5.0
+  # Pending finalization writes; a write that finds the queue full is dropped and counted.
+  writer_queue_size: 1000
+  # On shutdown the writer gets this long to drain; what is still queued is dropped and counted.
+  writer_shutdown_grace_seconds: 5.0
+
 query_pipeline:
   decomposition_enabled: false
   hyde_enabled: false
