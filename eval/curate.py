@@ -14,6 +14,7 @@ Usage:
     poetry run python -m eval.curate cases [--status S] [--collection C]
     poetry run python -m eval.curate review <case_id> (--accept | --retire | relabel options)
     poetry run python -m eval.curate retire <case_id> [--note TEXT]
+    poetry run python -m eval.curate delete <case_id> | delete --all-retired --yes
     poetry run python -m eval.curate export --collection C [--out PATH]
 """
 
@@ -427,6 +428,28 @@ def cmd_retire(store: FeedbackStore, args: argparse.Namespace) -> None:
     print(f"Retired case {args.case_id}")
 
 
+def cmd_delete(store: FeedbackStore, args: argparse.Namespace) -> None:
+    """Remove cases from the store for good (retire only hides them from exports)."""
+    if args.all_retired == (args.case_id is not None):
+        raise Refusal("pass either a case id or --all-retired")
+    if args.case_id is not None:
+        cases = [require_case(store, args.case_id)]
+    else:
+        cases = store.list_cases(status=CASE_RETIRED)
+        if not cases:
+            print("No retired cases to delete.")
+            return
+        if not args.yes:
+            raise Refusal(f"this would permanently delete {len(cases)} retired case(s): add --yes to confirm")
+    deleted = store.delete_cases([case["case_id"] for case in cases])
+    print(f"Deleted {deleted} case(s) permanently.")
+    collections = sorted({case["collection_name"] or "-" for case in cases})
+    print(
+        "Earlier exports may still contain them: re-export or delete "
+        + ", ".join(str(default_export_path(c)) for c in collections)
+    )
+
+
 def _embedding_key(case: dict[str, Any]) -> Optional[tuple]:
     observation = (case["provenance"] or {}).get("collection_embedding") or {}
     if observation.get("status") != PROVENANCE_OBSERVED or not observation.get("value"):
@@ -583,6 +606,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("case_id")
     p.add_argument("--note")
 
+    p = sub.add_parser("delete", help="permanently remove cases from the store (retire only hides them)")
+    p.add_argument("case_id", nargs="?")
+    p.add_argument("--all-retired", action="store_true", help="every retired case")
+    p.add_argument("--yes", action="store_true", help="confirm --all-retired")
+
     p = sub.add_parser("export", help="write a collection's active cases as an eval dataset")
     p.add_argument("--collection", required=True)
     p.add_argument("--out", help="default: eval/datasets/feedback-<collection>.json")
@@ -600,6 +628,7 @@ COMMANDS = {
     "cases": cmd_cases,
     "review": cmd_review,
     "retire": cmd_retire,
+    "delete": cmd_delete,
     "export": cmd_export,
 }
 

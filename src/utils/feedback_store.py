@@ -577,6 +577,40 @@ class FeedbackStore:
         sql = f"UPDATE eval_cases SET {assignments} WHERE case_id = :case_id"  # nosec B608
         self._run(lambda conn: conn.execute(sql, {**values, "case_id": case_id}))
 
+    def delete_cases(self, case_ids: list[str]) -> int:
+        """Permanently delete cases; returns how many rows were deleted.
+
+        Runs with ``secure_delete`` (SQLite overwrites the deleted content instead of leaving it
+        in free pages) and then truncates the WAL, so the case's question and excerpts do not
+        survive in the database file or its write-ahead log. A source query left with no open
+        case goes back to ``new`` so it can be promoted again.
+        """
+        if not case_ids:
+            return 0
+
+        def delete(conn: sqlite3.Connection) -> int:
+            conn.execute("PRAGMA secure_delete=ON")
+            deleted = 0
+            with conn:
+                for case_id in case_ids:
+                    row = conn.execute("SELECT query_id FROM eval_cases WHERE case_id = ?", (case_id,)).fetchone()
+                    if row is None:
+                        continue
+                    deleted += conn.execute("DELETE FROM eval_cases WHERE case_id = ?", (case_id,)).rowcount
+                    conn.execute(
+                        "UPDATE queries SET curation_status = ? WHERE query_id = ? AND curation_status = ? "
+                        "AND NOT EXISTS (SELECT 1 FROM eval_cases WHERE query_id = ? AND status != ?)",
+                        (CURATION_NEW, row["query_id"], CURATION_PROMOTED, row["query_id"], CASE_RETIRED),
+                    )
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            return deleted
+
+        conn = self._connect()
+        try:
+            return delete(conn)
+        finally:
+            conn.close()
+
     # ------------------------------------------------------------------ retention
 
     def purge_older_than(self, days: int) -> int:

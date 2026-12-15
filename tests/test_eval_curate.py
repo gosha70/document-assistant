@@ -543,3 +543,81 @@ def test_a_new_up_vote_on_a_negative_case_relabels_with_a_context_file(store, db
         "up",
         "Reworded?",
     )
+
+
+# ----------------------------------------------------------------------------- delete (issue #157)
+
+
+def test_delete_removes_a_case_and_frees_its_query(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    capsys.readouterr()
+    assert run(db, "delete", case_id) == 0
+    out = capsys.readouterr().out
+    assert "Deleted 1 case(s) permanently." in out and "feedback-docs.json" in out
+    assert store.get_case(case_id) is None
+    assert store.get_query("q1")["curation_status"] == "new"
+    assert run(db, "promote", "q1") == 0
+
+
+def test_deleted_content_is_gone_from_the_database_files(store, db):
+    marker = "UNIQUE-MARKER-7f3c2a-passage"
+    add_query(store, "q1", rating="up", excerpts=(marker,))
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    store._run(lambda conn: conn.execute("DELETE FROM feedback WHERE query_id = 'q1'"))
+    # Remove the source query too, so the marker's only copy is the case's frozen context.
+    conn = store._connect()
+    conn.execute("PRAGMA secure_delete=ON")
+    with conn:
+        conn.execute("DELETE FROM queries WHERE query_id = 'q1'")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    assert marker.encode() in b"".join(p.read_bytes() for p in db.parent.glob(db.name + "*"))
+
+    assert run(db, "delete", case_id) == 0
+    for path in db.parent.glob(db.name + "*"):
+        assert marker.encode() not in path.read_bytes(), path.name
+
+
+def test_delete_all_retired_needs_confirmation(store, db, capsys):
+    for qid in ("q1", "q2", "q3"):
+        add_query(store, qid, rating="up")
+        run(db, "promote", qid)
+    cases = {c["query_id"]: c["case_id"] for c in store.list_cases()}
+    run(db, "retire", cases["q1"])
+    run(db, "retire", cases["q2"])
+    assert "would permanently delete 2 retired case(s)" in refused(db, capsys, "delete", "--all-retired")
+    assert len(store.list_cases()) == 3
+    assert run(db, "delete", "--all-retired", "--yes") == 0
+    assert [c["query_id"] for c in store.list_cases()] == ["q3"]
+
+
+def test_delete_all_retired_with_none_reports_it(store, db, capsys):
+    assert run(db, "delete", "--all-retired", "--yes") == 0
+    assert "No retired cases to delete." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["delete"], ["delete", "CASE", "--all-retired"]])
+def test_delete_takes_a_case_id_or_all_retired(store, db, capsys, argv):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    argv = [only_case(store)["case_id"] if a == "CASE" else a for a in argv]
+    assert "either a case id or --all-retired" in refused(db, capsys, *argv)
+    assert len(store.list_cases()) == 1
+
+
+def test_delete_unknown_case_is_refused(db, capsys):
+    assert "unknown case" in refused(db, capsys, "delete", "nope")
+
+
+def test_deleting_a_retired_case_keeps_a_query_with_another_open_case_promoted(store, db):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    old_case = only_case(store)["case_id"]
+    run(db, "retire", old_case)
+    run(db, "promote", "q1")
+    assert run(db, "delete", old_case) == 0
+    assert store.get_query("q1")["curation_status"] == "promoted"
+    assert [c["status"] for c in store.list_cases()] == ["active"]

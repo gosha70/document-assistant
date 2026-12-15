@@ -55,7 +55,8 @@ into regression cases:
    `--accept` keeps the content, so it is refused when the new rating contradicts the case
    (a 👎 on a positive case, a 👍 on a negative one): relabel or retire instead.
    Review works from the frozen snapshot, so it still works after retention has purged the
-   original query.
+   original query. `retire` keeps the case in the store; `curate delete <case_id>` (or
+   `delete --all-retired --yes`) removes it for good.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with
    unknown or mixed collection-embedding provenance unless you pass
    `--allow-unknown-provenance` / `--allow-mixed-provenance`.
