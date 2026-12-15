@@ -6,7 +6,6 @@ This directory contains evaluation datasets, harnesses, and baseline results for
 
 - `baseline_dataset.json` — labeled question/answer/context triples for regression testing
 - `baseline_results.json` — baseline retrieval and generation quality metrics (Phase 1)
-- `rubrics/` — LLM-as-judge rubrics for answer quality evaluation
 - `thresholds.yaml` — threshold gate for the baseline dataset (`run_eval --check-thresholds`)
 - `curate.py` — turns captured queries and user ratings into eval cases (see below)
 - `feedback_thresholds.yaml` — threshold gate template for exported feedback datasets
