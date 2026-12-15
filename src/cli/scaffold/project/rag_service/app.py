@@ -39,6 +39,8 @@ from rag_service.schemas import (
     AuditDropped,
     DoneEvent,
     ErrorEvent,
+    FeedbackRequest,
+    FeedbackResponse,
     IngestAccepted,
     IngestJob,
     QueryRequest,
@@ -302,10 +304,33 @@ def create_app(settings: Settings, engine_transport: Optional[httpx.AsyncBaseTra
             raise
         outcome = contract.OUTCOME_OK if sources else contract.CODE_EMPTY_RETRIEVAL
         audit(started, client_id, outcome, [s.document_id for s in sources], body.question, result["answer"])
+        query_id = result.get("query_id")
         return QueryResponse(
             answer=result["answer"],
             sources=sources,
             outcome=outcome,  # type: ignore[arg-type]
+            request_id=current_request_id(),
+            query_id=query_id if isinstance(query_id, str) else None,
+        )
+
+    @app.post(
+        "/feedback",
+        operation_id="feedback",
+        response_model=FeedbackResponse,
+        responses=error_responses(404, 422, 502, 503, 504),
+    )
+    async def feedback(body: FeedbackRequest, x_client_id: Optional[str] = ClientIdHeader) -> FeedbackResponse:
+        """Rate an answer by the `query_id` it came with; a later rating of the same answer replaces it.
+
+        Needs query capture on the engine (`feedback.enabled`), otherwise `feedback_disabled`.
+        Not a generation, so it is not audited.
+        """
+        await engine.feedback(body)
+        logger.info("feedback forwarded", extra={"client_id": _client_id(x_client_id), "rating": body.rating})
+        return FeedbackResponse(
+            query_id=body.query_id,
+            rating=body.rating,
+            outcome=contract.OUTCOME_FEEDBACK_SAVED,  # type: ignore[arg-type]
             request_id=current_request_id(),
         )
 

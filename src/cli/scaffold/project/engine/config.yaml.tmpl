@@ -7,3 +7,10 @@ llm:
 ${engine_llm}
 vectorstore:
 ${engine_vectorstore}
+# Query capture: lets clients rate answers through the gateway's POST /feedback (the query and
+# stream responses then carry a query_id). Off by default: when on, the engine stores user
+# questions, chat history and document excerpts. The path is on the engine-home volume, the
+# only place the engine user can write.
+feedback:
+  enabled: false
+  db_path: "/home/appuser/feedback/feedback.sqlite3"

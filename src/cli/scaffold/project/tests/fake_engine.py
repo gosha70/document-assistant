@@ -1,4 +1,4 @@
-"""A programmable stand-in for the document-assistant engine's HTTP API (contract version 1)."""
+"""A programmable stand-in for the document-assistant engine's HTTP API (contract version 3)."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ OK_STREAM = stream_lines(
 class FakeEngine:
     def __init__(self) -> None:
         self.ready_status = 200
-        self.status_body: dict[str, Any] = {"contract_version": 1, "llm_model": "fake-llm"}
+        self.status_body: dict[str, Any] = {"contract_version": 3, "llm_model": "fake-llm"}
         self.chat_status = 200
         self.chat_headers: dict[str, str] = {}
         self.chat_delay = 0.0
@@ -59,6 +59,9 @@ class FakeEngine:
             "replaced_count": 0,
             "code": "ok",
         }
+        self.feedback_status = 200
+        # None: echo the request as the engine does ({query_id, rating, code: "ok"}).
+        self.feedback_body: Any = None
         self.ingest_gate: Optional[asyncio.Event] = None
         self.ingest_started: Optional[asyncio.Event] = None
         self.requests: list[dict[str, Any]] = []
@@ -104,6 +107,16 @@ class FakeEngine:
                     yield line
 
             return StreamingResponse(body(), media_type="text/event-stream")
+
+        @app.post("/feedback")
+        async def feedback(request: Request) -> Response:
+            body = await request.json()
+            self._record(request, json=body)
+            if self.feedback_body is None and self.feedback_status == 200:
+                reply: Any = {"query_id": body.get("query_id"), "rating": body.get("rating"), "code": "ok"}
+            else:
+                reply = self.feedback_body
+            return JSONResponse(reply, status_code=self.feedback_status)
 
         @app.post("/ingest")
         async def ingest(request: Request) -> Response:

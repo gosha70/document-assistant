@@ -52,6 +52,7 @@ version, change the SHA in `docker-compose.yml`. The gateway's `/ready` reports
 | `DELETE /ingest/{job_id}` | cancel a queued job |
 | `POST /query` | answer with `sources[]` |
 | `POST /query/stream` | the same answer as server-sent events |
+| `POST /feedback` | rate an answer (`up` / `down`, optional comment) by its `query_id` |
 
 Every error has the body `{"code", "message", "request_id"}` (`ErrorResponse`) and a status
 from this table:
@@ -62,7 +63,7 @@ from this table:
 | `invalid_corpus` | 413 / 422, or a failed job | rejected files: names, types, count or size |
 | `upload_timeout` | 408 | the upload stalled or exceeded its deadline |
 | `ingest_queue_full` | 429 + `Retry-After` | no free ingest slot |
-| `not_found` | 404 | unknown, expired or another client's job |
+| `not_found` | 404 | unknown, expired or another client's job; an unknown or expired `query_id` |
 | `job_running` | 409 | a running job cannot be cancelled |
 | `llm_timeout` | 504 | the LLM (or the engine) did not answer in time |
 | `embedding_failure` | 502 | the engine's embedding model failed |
@@ -70,6 +71,7 @@ from this table:
 | `engine_auth_failed` | 502 | the gateway's engine token was rejected |
 | `engine_error` | 502 | any other engine failure |
 | `shutting_down` | 503 | the service is stopping |
+| `feedback_disabled` | 503 | the engine does not capture queries, so answers cannot be rated |
 
 A query with no relevant documents is not an error: it returns 200 with
 `outcome: "empty_retrieval"` and `sources: []`.
@@ -79,6 +81,22 @@ relevance in [0, 1]), `score_type` and `snippet` (cut to `citations.snippet_char
 boundary). The gateway always asks the engine to score every source. That adds one
 cross-encoder pass per query (about 25 ms for 5 sources on a CPU) whenever the engine's own
 reranking did not already score them.
+
+### Rating answers
+
+With query capture on in the engine, every `/query` answer and the `/query/stream` `sources`
+event carry a `query_id` (otherwise it is `null`). Send it back to rate the answer:
+
+```bash
+curl -s localhost:8080/feedback -H 'content-type: application/json' \
+  -d '{"query_id": "<query_id>", "rating": "down", "comment": "cites the wrong page"}'
+```
+
+A later rating of the same answer replaces the earlier one. Capture is **off** by default
+because the engine then stores user questions, chat history and document excerpts: set
+`feedback.enabled: true` in `engine/config.yaml` to turn it on (its store lives on the
+`engine-home` volume). The engine's `python -m eval.curate` turns the captured queries and
+ratings into regression cases. `/feedback` is not a generation, so it is not audited.
 
 Send `X-Request-ID` to correlate logs (it is returned on every response and forwarded to the
 engine), and `X-Client-ID` to identify the caller in the audit log and in job ownership.
@@ -191,7 +209,9 @@ python smoke.py http://localhost:8080     # end-to-end check against a running s
 ```
 
 `smoke.py` waits for `/ready`, uploads `examples/sample-corpus/`, waits for the job, and checks
-that `/query` and `/query/stream` return a cited answer. It exits non-zero on any failure.
+that `/query` and `/query/stream` return a cited answer. When the answer carries a `query_id`,
+it also rates it through `/feedback` (`SMOKE_REQUIRE_FEEDBACK=1` makes a missing `query_id` a
+failure). It exits non-zero on any failure.
 `RAG_SERVICE_URL=http://localhost:8080 pytest tests/test_smoke.py` runs the same check under
 pytest. From a document-assistant checkout, `document-assistant scaffold <name> --out <dir>
 --smoke` runs it against a stub LLM and the engine, with no Docker needed.

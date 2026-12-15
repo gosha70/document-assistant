@@ -26,3 +26,8 @@ telemetry:
 
 reporting:
   enabled: false
+
+# Query capture on, so the smoke check can rate its answer through the gateway's /feedback.
+feedback:
+  enabled: true
+  db_path: null           # runner: a file in this run's temporary directory

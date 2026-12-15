@@ -21,6 +21,7 @@ ErrorCode = Literal[
     "engine_unavailable",
     "engine_auth_failed",
     "engine_error",
+    "feedback_disabled",
 ]
 
 
@@ -64,6 +65,25 @@ class QueryResponse(BaseModel):
     sources: list[Source]
     outcome: Literal["ok", "empty_retrieval"]
     request_id: str
+    # Id for POST /feedback; null when the engine does not capture queries.
+    query_id: Optional[str] = None
+
+
+class FeedbackRequest(BaseModel):
+    """A rating of one answer, by the ``query_id`` it came with."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query_id: str = Field(min_length=1)
+    rating: Literal["up", "down"]
+    comment: Optional[str] = None
+
+
+class FeedbackResponse(BaseModel):
+    query_id: str
+    rating: Literal["up", "down"]
+    outcome: Literal["ok"]
+    request_id: str
 
 
 class AuditDropped(BaseModel):
@@ -105,6 +125,8 @@ class TokenEvent(BaseModel):
 class SourcesEvent(BaseModel):
     type: Literal["sources"]
     sources: list[Source]
+    # Id for POST /feedback; null when the engine does not capture queries.
+    query_id: Optional[str] = None
 
 
 class DoneEvent(BaseModel):

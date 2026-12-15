@@ -108,7 +108,10 @@ async def gateway_events(
                     sources = [to_source(item, snippet_chars) for item in raw]
                 except (KeyError, TypeError, AttributeError, ValidationError) as e:
                     raise _Violation("malformed source") from e
-                held = SourcesEvent(type="sources", sources=sources)
+                query_id = event.get("query_id")
+                held = SourcesEvent(
+                    type="sources", sources=sources, query_id=query_id if isinstance(query_id, str) else None
+                )
                 result.source_ids = [source.document_id for source in sources]
                 state = _State.GOT_SOURCES
             elif kind in (contract.ENGINE_EVENT_VERIFICATION, contract.ENGINE_EVENT_METADATA):

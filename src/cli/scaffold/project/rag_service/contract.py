@@ -6,7 +6,7 @@ These are part of the API contract (and of openapi.json), not configuration.
 from typing import Final
 
 API_TITLE: Final = "RAG Service API"
-API_VERSION: Final = "1.0.0"
+API_VERSION: Final = "1.1.0"
 
 HEADER_REQUEST_ID: Final = "X-Request-ID"
 HEADER_CLIENT_ID: Final = "X-Client-ID"
@@ -32,6 +32,8 @@ CODE_ENGINE_AUTH_FAILED: Final = "engine_auth_failed"
 CODE_ENGINE_ERROR: Final = "engine_error"
 CODE_INTERRUPTED: Final = "interrupted"
 CODE_CANCELLED: Final = "cancelled"
+CODE_FEEDBACK_DISABLED: Final = "feedback_disabled"
+OUTCOME_FEEDBACK_SAVED: Final = "ok"
 
 # Audit outcomes beyond the error codes
 OUTCOME_OK: Final = "ok"
@@ -71,6 +73,7 @@ ENGINE_CHAT_STREAM: Final = "/chat/stream"
 ENGINE_INGEST: Final = "/ingest"
 ENGINE_READY: Final = "/ready"
 ENGINE_STATUS: Final = "/status"
+ENGINE_FEEDBACK: Final = "/feedback"
 ENGINE_DONE_SENTINEL: Final = "[DONE]"
 ENGINE_EVENT_TOKEN: Final = "token"
 ENGINE_EVENT_SOURCES: Final = "sources"
