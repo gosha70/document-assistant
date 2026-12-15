@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import sys
+import tempfile
 import time
 import yaml
 
@@ -35,27 +36,57 @@ def load_thresholds(path: Path) -> dict:
         return yaml.safe_load(f) or {}
 
 
-def check_thresholds(metrics: dict, thresholds: dict, k: int) -> bool:
-    """Compare retrieval metrics against thresholds. Returns True if all pass."""
-    retrieval_thresholds = thresholds.get("retrieval", {})
-    all_passed = True
-    for key, minimum in retrieval_thresholds.items():
-        # normalise "recall@5" to match the actual k used
-        if key.startswith("recall@"):
-            actual_key = f"recall@{k}"
-        elif key.startswith("precision@"):
-            actual_key = f"precision@{k}"
-        else:
-            actual_key = key
-        value = metrics.get(actual_key)
-        if value is None:
-            continue
-        passed = value >= minimum
-        status = "PASS" if passed else "FAIL"
-        print(f"  {status}  {actual_key}: {value:.4f} (threshold: {minimum})")
-        if not passed:
-            all_passed = False
-    return all_passed
+GATE_PASS = "pass"
+GATE_FAIL = "fail"
+GATE_INACTIVE = "inactive"
+
+
+def _metric_key(key: str, k: int) -> str:
+    """Normalise "recall@5" / "precision@5" to the k actually used."""
+    if key.startswith("recall@"):
+        return f"recall@{k}"
+    if key.startswith("precision@"):
+        return f"precision@{k}"
+    return key
+
+
+def evaluate_gate(metrics: dict, thresholds: Any, k: int) -> tuple[str, list[str]]:
+    """Apply the threshold gate; returns ``(gate, report lines)``.
+
+    The first rule that applies decides (specs/rag-feedback-loop R8.4):
+    no thresholds -> fail; a non-numeric threshold -> fail; a configured metric the run did
+    not report -> fail, whatever its threshold; every threshold 0.0 -> inactive; else compare.
+    """
+    retrieval = thresholds.get("retrieval") if isinstance(thresholds, dict) else None
+    if not isinstance(retrieval, dict) or not retrieval:
+        return GATE_FAIL, ["  NO_THRESHOLDS  no retrieval thresholds configured: a gate that measures nothing fails"]
+
+    invalid = [key for key, value in retrieval.items() if isinstance(value, bool) or not isinstance(value, (int, float))]
+    if invalid:
+        return GATE_FAIL, [f"  INVALID  {key}: {retrieval[key]!r} is not a number" for key in invalid]
+
+    unavailable = [key for key in retrieval if metrics.get(_metric_key(key, k)) is None]
+    if unavailable:
+        return GATE_FAIL, [
+            f"  UNAVAILABLE  {_metric_key(key, k)}: not reported for this dataset (threshold: {retrieval[key]})"
+            for key in unavailable
+        ]
+
+    if all(value == 0 for value in retrieval.values()):
+        return GATE_INACTIVE, [
+            f"  INACTIVE  every threshold is 0.0 ({', '.join(_metric_key(key, k) for key in retrieval)}): "
+            "nothing is gated until the thresholds are raised"
+        ]
+
+    lines = []
+    passed = True
+    for key, minimum in retrieval.items():
+        actual_key = _metric_key(key, k)
+        value = metrics[actual_key]
+        ok = value >= minimum
+        passed = passed and ok
+        lines.append(f"  {'PASS' if ok else 'FAIL'}  {actual_key}: {value:.4f} (threshold: {minimum})")
+    return (GATE_PASS if passed else GATE_FAIL), lines
 
 
 def load_dataset(path: Path) -> dict:
@@ -65,6 +96,12 @@ def load_dataset(path: Path) -> dict:
     if not samples:
         logger.error("Dataset has no samples")
         sys.exit(1)
+    # A negative sample scores as "rejected" when none of its distractors is retrieved, so one
+    # without distractors would always pass: refuse it (specs/rag-feedback-loop R8.2).
+    for i, sample in enumerate(samples, 1):
+        if sample.get("type") == "negative" and not sample.get("contexts"):
+            logger.error(f"Sample {i} ({sample.get('question', '')[:60]!r}) is negative but has no distractor contexts")
+            sys.exit(1)
     logger.info(f"Loaded {len(samples)} samples from {path.name}")
     return data
 
@@ -176,8 +213,12 @@ def _migrate_legacy_collections(backend, settings):
         logger.warning(f"Legacy collection migration check failed: {e}")
 
 
-def build_ephemeral_collection(samples: list[dict]) -> tuple:
-    """Build an in-memory Chroma collection from dataset contexts.
+def build_ephemeral_collection(samples: list[dict], persist_directory: str) -> tuple:
+    """Build a throwaway Chroma collection from dataset contexts under ``persist_directory``.
+
+    The caller owns the directory and removes it after the run. Without an explicit directory
+    Chroma would persist under ./chroma, the engine's default store, and keep the dataset's
+    contexts (real excerpts, for a feedback dataset) after the run (issue #155).
 
     Returns (backend, collection_name, retriever).
     """
@@ -193,7 +234,7 @@ def build_ephemeral_collection(samples: list[dict]) -> tuple:
 
     backend = ChromaBackend(
         embedding=embedding,
-        persist_directory=None,
+        persist_directory=persist_directory,
     )
 
     # Collect unique context chunks across all samples
@@ -477,13 +518,26 @@ def main():
 
     data = load_dataset(args.dataset)
     samples = data["samples"]
+    dataset_collection = (data.get("metadata") or {}).get("collection")
 
     if args.collection:
+        # A dataset exported for one collection is only meaningful against that collection (R8.3).
+        mismatched = sorted(
+            {s["collection_name"] for s in samples if s.get("collection_name") not in (None, args.collection)}
+        )
+        if dataset_collection not in (None, args.collection) or mismatched:
+            logger.error(
+                f"Dataset was built for collection {dataset_collection or mismatched}, not {args.collection!r}"
+            )
+            sys.exit(1)
+
         logger.info(f"Evaluating against existing collection: {args.collection}")
         backend, col_name, retriever = build_live_retriever(args.collection)
     else:
         logger.info("Building ephemeral collection from dataset contexts")
-        backend, col_name, retriever = build_ephemeral_collection(samples)
+        # Removed when this object is cleaned up: at the end of main() or at interpreter exit.
+        ephemeral_dir = tempfile.TemporaryDirectory(prefix="eval_ephemeral_")
+        backend, col_name, retriever = build_ephemeral_collection(samples, ephemeral_dir.name)
 
     # Apply orchestrator feature flags to settings
     orchestrator = None
@@ -526,6 +580,7 @@ def main():
         "collection": col_name,
         "ephemeral": args.collection is None,
         "dataset_version": data.get("version"),
+        "dataset_collection": dataset_collection,
     }
 
     if any_orchestrator_flag:
@@ -552,17 +607,26 @@ def main():
     if args.include_generation:
         results["generation"] = run_generation_eval(samples, retriever, generator=None)
 
+    gate_lines: list[str] = []
+    if args.check_thresholds:
+        results["gate"], gate_lines = evaluate_gate(
+            results["retrieval"], load_thresholds(args.thresholds_file), args.k
+        )
+
     path = save_results(results, args.results_dir)
     print(f"\nResults: {path}")
 
     if args.check_thresholds:
-        thresholds = load_thresholds(args.thresholds_file)
         print("\nThreshold check:")
-        passed = check_thresholds(results["retrieval"], thresholds, args.k)
-        if not passed:
-            logger.error("One or more metrics failed threshold checks")
+        for line in gate_lines:
+            print(line)
+        if results["gate"] == GATE_FAIL:
+            logger.error("Threshold gate failed")
             sys.exit(1)
-        print("All thresholds passed.")
+        if results["gate"] == GATE_INACTIVE:
+            print("Gate inactive: no metric is gated.")
+        else:
+            print("All thresholds passed.")
 
 
 if __name__ == "__main__":

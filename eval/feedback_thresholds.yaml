@@ -1,0 +1,15 @@
+# Threshold gate for a feedback dataset exported by `python -m eval.curate export`
+# (specs/rag-feedback-loop R8). Use it with:
+#   python -m eval.run_eval --dataset eval/datasets/feedback-<collection>.json \
+#     --collection <collection> --thresholds-file eval/feedback_thresholds.yaml --check-thresholds
+#
+# INACTIVE TEMPLATE: every threshold is 0.0, so the gate reports INACTIVE and never fails on a
+# score. Raise the values once the dataset holds enough reviewed cases to be representative.
+# A configured metric that the run does not report fails the gate (UNAVAILABLE), even at 0.0.
+retrieval:
+  recall@5: 0.0
+  precision@5: 0.0
+  mrr: 0.0
+  # Add only when the dataset has distractor cases (`curate promote --distractors`); otherwise
+  # the metric is not reported and the gate fails as UNAVAILABLE:
+  # negative_rejection_rate: 0.0
