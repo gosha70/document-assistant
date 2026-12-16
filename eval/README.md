@@ -55,7 +55,9 @@ into regression cases:
    (a 👎 on a positive case, a 👍 on a negative one): relabel or retire instead.
    Review works from the frozen snapshot, so it still works after retention has purged the
    original query. `retire` keeps the case in the store; `curate delete <case_id>` (or
-   `delete --all-retired --yes`) removes it for good.
+   `delete --all-retired --yes`) removes the case's copy (exit 3 if the engine was reading the
+   store: stop it and run `curate checkpoint`). Its source query keeps the same text until
+   retention removes it; see `datasets/README.md`.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with
    unknown or mixed collection-embedding provenance unless you pass
    `--allow-unknown-provenance` / `--allow-mixed-provenance`.

@@ -1,6 +1,7 @@
 """eval.curate against a real feedback store (specs/rag-feedback-loop R7, AC 8)."""
 
 import json
+import sqlite3
 
 import pytest
 
@@ -555,7 +556,7 @@ def test_delete_removes_a_case_and_frees_its_query(store, db, capsys):
     capsys.readouterr()
     assert run(db, "delete", case_id) == 0
     out = capsys.readouterr().out
-    assert "Deleted 1 case(s) permanently." in out and "feedback-docs.json" in out
+    assert "Deleted 1 case(s) from the store." in out and "feedback-docs.json" in out
     assert store.get_case(case_id) is None
     assert store.get_query("q1")["curation_status"] == "new"
     assert run(db, "promote", "q1") == 0
@@ -621,3 +622,51 @@ def test_deleting_a_retired_case_keeps_a_query_with_another_open_case_promoted(s
     assert run(db, "delete", old_case) == 0
     assert store.get_query("q1")["curation_status"] == "promoted"
     assert [c["status"] for c in store.list_cases()] == ["active"]
+
+
+
+def marker_on_disk(db, marker) -> bool:
+    return any(marker.encode() in path.read_bytes() for path in db.parent.glob(db.name + "*"))
+
+
+@pytest.fixture
+def short_db_timeout(tmp_path, monkeypatch):
+    """curate opens the store with feedback.db_timeout_seconds: keep the busy wait short."""
+    import yaml
+
+    override = tmp_path / "short-timeout.yaml"
+    override.write_text(yaml.safe_dump({"feedback": {"db_timeout_seconds": 0.2}}))
+    monkeypatch.setenv("DOT_CONFIG_PATH", str(override))
+
+
+def test_delete_with_a_reader_open_warns_and_checkpoint_finishes_it(store, db, capsys, short_db_timeout):
+    marker = "UNIQUE-MARKER-reader-4b1e"
+    add_query(store, "q1", rating="up", excerpts=(marker,))
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    store._run(lambda conn: conn.execute("DELETE FROM feedback WHERE query_id = 'q1'"))
+    conn = store._connect()
+    conn.execute("PRAGMA secure_delete=ON")
+    with conn:
+        conn.execute("DELETE FROM queries WHERE query_id = 'q1'")
+    conn.close()
+    capsys.readouterr()
+
+    reader = sqlite3.connect(db)  # e.g. the engine with capture on
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM eval_cases").fetchone()
+    try:
+        assert run(db, "delete", case_id) == curate.EXIT_CONTENT_MAY_REMAIN
+        captured = capsys.readouterr()
+        assert "Deleted 1 case(s) from the store." in captured.out
+        assert "may remain in the database files" in captured.err and "eval.curate checkpoint" in captured.err
+        assert store.get_case(case_id) is None
+        assert marker_on_disk(db, marker)  # the reviewer's finding: still in the files
+        assert run(db, "checkpoint") == curate.EXIT_CONTENT_MAY_REMAIN  # reader still open
+    finally:
+        reader.rollback()
+        reader.close()
+
+    assert run(db, "checkpoint") == 0
+    assert "Checkpoint complete" in capsys.readouterr().out
+    assert not marker_on_disk(db, marker)
