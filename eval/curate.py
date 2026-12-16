@@ -14,6 +14,8 @@ Usage:
     poetry run python -m eval.curate cases [--status S] [--collection C]
     poetry run python -m eval.curate review <case_id> (--accept | --retire | relabel options)
     poetry run python -m eval.curate retire <case_id> [--note TEXT]
+    poetry run python -m eval.curate delete <case_id> | delete --all-retired --yes
+    poetry run python -m eval.curate checkpoint
     poetry run python -m eval.curate export --collection C [--out PATH]
 """
 
@@ -52,6 +54,14 @@ DATASETS_DIR = _EVAL_DIR / "datasets"
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
+# Deleted, but another connection blocked the WAL checkpoint: content may remain on disk.
+EXIT_CONTENT_MAY_REMAIN = 3
+
+CONTENT_MAY_REMAIN = (
+    "another connection (the engine, with capture on) is reading the store, so the deleted "
+    "content may remain in the database files until a full checkpoint: stop the engine and run "
+    "`python -m eval.curate checkpoint`"
+)
 
 RATING_UP = "up"
 RATING_DOWN = "down"
@@ -85,6 +95,10 @@ UP_ON_NEGATIVE = (
 
 class Refusal(Exception):
     """A curation step that the rules do not allow; the message says why."""
+
+
+class Incomplete(Exception):
+    """The step took effect, but not completely; the message says what remains."""
 
 
 @dataclass(frozen=True)
@@ -291,8 +305,8 @@ def cmd_show(store: FeedbackStore, args: argparse.Namespace) -> None:
         return
     query = require_query(store, args.id)
     query["sources"] = [{"n": i, **source} for i, source in enumerate(query["sources"], 1)]
-    case = store.open_case_for(args.id)
-    query["open_case"] = {"case_id": case["case_id"], "status": case["status"]} if case else None
+    open_case = store.open_case_for(args.id)
+    query["open_case"] = {"case_id": open_case["case_id"], "status": open_case["status"]} if open_case else None
     print(json.dumps(query, indent=2, ensure_ascii=False))
 
 
@@ -425,6 +439,37 @@ def cmd_retire(store: FeedbackStore, args: argparse.Namespace) -> None:
         raise Refusal("this case is already retired")
     store.update_case(args.case_id, {"status": CASE_RETIRED, "note": keep_note(case, args.note)})
     print(f"Retired case {args.case_id}")
+
+
+def cmd_delete(store: FeedbackStore, args: argparse.Namespace) -> None:
+    """Remove cases from the store for good (retire only hides them from exports)."""
+    if args.all_retired == (args.case_id is not None):
+        raise Refusal("pass either a case id or --all-retired")
+    if args.case_id is not None:
+        cases = [require_case(store, args.case_id)]
+    else:
+        cases = store.list_cases(status=CASE_RETIRED)
+        if not cases:
+            print("No retired cases to delete.")
+            return
+        if not args.yes:
+            raise Refusal(f"this would permanently delete {len(cases)} retired case(s): add --yes to confirm")
+    result = store.delete_cases([case["case_id"] for case in cases])
+    print(f"Deleted {result.deleted} case(s) from the store.")
+    collections = sorted({case["collection_name"] or "-" for case in cases})
+    print(
+        "Earlier exports may still contain them: re-export or delete "
+        + ", ".join(str(default_export_path(c)) for c in collections)
+    )
+    if not result.checkpointed:
+        raise Incomplete(CONTENT_MAY_REMAIN)
+
+
+def cmd_checkpoint(store: FeedbackStore, args: argparse.Namespace) -> None:
+    """Finish what an interrupted delete could not: flush and truncate the write-ahead log."""
+    if not store.checkpoint():
+        raise Incomplete("another connection is still reading the store: stop the engine and run this again")
+    print("Checkpoint complete: the write-ahead log is empty.")
 
 
 def _embedding_key(case: dict[str, Any]) -> Optional[tuple]:
@@ -583,6 +628,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("case_id")
     p.add_argument("--note")
 
+    p = sub.add_parser("delete", help="permanently remove cases from the store (retire only hides them)")
+    p.add_argument("case_id", nargs="?")
+    p.add_argument("--all-retired", action="store_true", help="every retired case")
+    p.add_argument("--yes", action="store_true", help="confirm --all-retired")
+
+    sub.add_parser("checkpoint", help="flush the write-ahead log (after a delete that reported exit 3)")
+
     p = sub.add_parser("export", help="write a collection's active cases as an eval dataset")
     p.add_argument("--collection", required=True)
     p.add_argument("--out", help="default: eval/datasets/feedback-<collection>.json")
@@ -600,6 +652,8 @@ COMMANDS = {
     "cases": cmd_cases,
     "review": cmd_review,
     "retire": cmd_retire,
+    "delete": cmd_delete,
+    "checkpoint": cmd_checkpoint,
     "export": cmd_export,
 }
 
@@ -616,6 +670,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except Refusal as e:
         print(f"refused: {e}", file=sys.stderr)
         return EXIT_REFUSED
+    except Incomplete as e:
+        print(f"warning: {e}", file=sys.stderr)
+        return EXIT_CONTENT_MAY_REMAIN
     finally:
         store.close(get_settings().feedback.writer_shutdown_grace_seconds)
     return EXIT_OK

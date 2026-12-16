@@ -6,7 +6,6 @@ This directory contains evaluation datasets, harnesses, and baseline results for
 
 - `baseline_dataset.json` — labeled question/answer/context triples for regression testing
 - `baseline_results.json` — baseline retrieval and generation quality metrics (Phase 1)
-- `rubrics/` — LLM-as-judge rubrics for answer quality evaluation
 - `thresholds.yaml` — threshold gate for the baseline dataset (`run_eval --check-thresholds`)
 - `curate.py` — turns captured queries and user ratings into eval cases (see below)
 - `feedback_thresholds.yaml` — threshold gate template for exported feedback datasets
@@ -55,7 +54,10 @@ into regression cases:
    `--accept` keeps the content, so it is refused when the new rating contradicts the case
    (a 👎 on a positive case, a 👍 on a negative one): relabel or retire instead.
    Review works from the frozen snapshot, so it still works after retention has purged the
-   original query.
+   original query. `retire` keeps the case in the store; `curate delete <case_id>` (or
+   `delete --all-retired --yes`) removes the case's copy (exit 3 if the engine was reading the
+   store: stop it and run `curate checkpoint`). Its source query keeps the same text until
+   retention removes it; see `datasets/README.md`.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with
    unknown or mixed collection-embedding provenance unless you pass
    `--allow-unknown-provenance` / `--allow-mixed-provenance`.

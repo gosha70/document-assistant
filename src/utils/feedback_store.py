@@ -23,7 +23,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from src.config.settings import FeedbackSettings, get_settings
 
@@ -159,6 +159,13 @@ FINALIZE_COLUMNS = frozenset({"finalized_at", "answer", "outcome", "error_code",
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class DeleteResult(NamedTuple):
+    deleted: int
+    # False: another connection blocked the WAL checkpoint, so deleted content may remain in
+    # the database files until a later full checkpoint.
+    checkpointed: bool
 
 
 class _Warner:
@@ -576,6 +583,56 @@ class FeedbackStore:
         # Column names are checked against _CASE_COLUMNS above; every value is a bound parameter.
         sql = f"UPDATE eval_cases SET {assignments} WHERE case_id = :case_id"  # nosec B608
         self._run(lambda conn: conn.execute(sql, {**values, "case_id": case_id}))
+
+    def checkpoint(self) -> bool:
+        """Copy the write-ahead log into the database and truncate it; True when fully done.
+
+        A connection with an open read (the engine, with capture on) blocks a full checkpoint.
+        SQLite waits for it through the busy handler, up to this store's ``timeout``, and then
+        reports the checkpoint as not done (``busy``), which this returns as False.
+        """
+        conn = self._connect()
+        try:
+            busy, log_frames, checkpointed = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            conn.close()
+        return busy == 0 and log_frames == checkpointed
+
+    def delete_cases(self, case_ids: list[str]) -> "DeleteResult":
+        """Permanently delete cases.
+
+        Runs with ``secure_delete`` (SQLite overwrites the deleted content instead of leaving it
+        in free pages) and then checkpoints and truncates the WAL, so the case's question and
+        excerpts do not survive in the database file or its write-ahead log. That last step
+        needs no other connection to be reading: ``checkpointed`` says whether it completed
+        (if not, the content can remain in the files until a later full checkpoint). A source
+        query left with no open case goes back to ``new`` so it can be promoted again.
+        """
+        if not case_ids:
+            return DeleteResult(deleted=0, checkpointed=True)
+
+        def delete(conn: sqlite3.Connection) -> int:
+            conn.execute("PRAGMA secure_delete=ON")
+            deleted = 0
+            with conn:
+                for case_id in case_ids:
+                    row = conn.execute("SELECT query_id FROM eval_cases WHERE case_id = ?", (case_id,)).fetchone()
+                    if row is None:
+                        continue
+                    deleted += conn.execute("DELETE FROM eval_cases WHERE case_id = ?", (case_id,)).rowcount
+                    conn.execute(
+                        "UPDATE queries SET curation_status = ? WHERE query_id = ? AND curation_status = ? "
+                        "AND NOT EXISTS (SELECT 1 FROM eval_cases WHERE query_id = ? AND status != ?)",
+                        (CURATION_NEW, row["query_id"], CURATION_PROMOTED, row["query_id"], CASE_RETIRED),
+                    )
+            return deleted
+
+        conn = self._connect()
+        try:
+            deleted = delete(conn)
+        finally:
+            conn.close()
+        return DeleteResult(deleted=deleted, checkpointed=self.checkpoint())
 
     # ------------------------------------------------------------------ retention
 
