@@ -9,6 +9,7 @@ labels its controls with the same names).
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,9 @@ NEGATIVE_CASE_TYPE = "negative"
 SAMPLE_ORIGIN = "feedback"
 DATASET_VERSION = "1.0.0"
 PROVENANCE_OBSERVED = "observed"
+
+DEFAULT_LIST_LIMIT = 50
+_UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
 
 DOWN_NEEDS_DECISION = (
     "this query was rated down: pass --context-file (the correct passage) or --distractors "
@@ -404,3 +408,8 @@ def build_dataset(
             for case in active
         ],
     }
+
+
+def export_filename(collection: str) -> str:
+    """``feedback-<collection>.json``, with characters unsafe in a file name replaced."""
+    return f"feedback-{_UNSAFE_FILENAME_CHARS.sub('_', collection)}.json"

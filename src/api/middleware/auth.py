@@ -8,7 +8,11 @@ from src.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 # Public routes that never require auth
-PUBLIC_PATHS = {"/health", "/ready", "/status", "/docs", "/openapi.json", "/redoc"}
+PUBLIC_PATHS = {"/", "/health", "/ready", "/status", "/docs", "/openapi.json", "/redoc"}
+
+# Static pages and assets: a browser cannot send the bearer token when it loads a page, and
+# the files hold no data (the pages send the token on every API call they make).
+PUBLIC_PATH_PREFIXES = ("/static/", "/assets/")
 
 # Routes that require at least user-level auth
 USER_PATH_PREFIXES = ("/chat", "/ingest", "/feedback")
@@ -21,7 +25,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     """Role-based auth middleware.
 
     When auth is enabled:
-      - Public paths (/health, /ready, /status) are always open
+      - Public paths (/health, /ready, /status) and the static UI (/static/, /assets/) are always open
       - /chat, /ingest require a valid user or admin token
       - /admin/* requires a valid admin token
       - All other paths require at least a user token
@@ -42,7 +46,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
 
         # Public routes are always open
-        if path in PUBLIC_PATHS or path.rstrip("/") in PUBLIC_PATHS:
+        if path in PUBLIC_PATHS or path.rstrip("/") in PUBLIC_PATHS or path.startswith(PUBLIC_PATH_PREFIXES):
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization", "")

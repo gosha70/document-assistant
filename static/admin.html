@@ -442,6 +442,23 @@
       font-size: 0.82em;
       color: var(--text-muted);
     }
+
+    /* ---- Curation ---- */
+    .cur-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; margin-top: 12px; }
+    .cur-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--text-muted); }
+    .cur-form label.inline { flex-direction: row; align-items: center; gap: 6px; }
+    .cur-form .wide { grid-column: 1 / -1; }
+    .cur-input, .cur-form input[type="text"], .cur-form select, .cur-form textarea {
+      background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 0.95em;
+    }
+    .cur-form textarea { min-height: 72px; resize: vertical; }
+    .cur-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .cur-result { margin-top: 10px; font-size: 0.9em; white-space: pre-wrap; }
+    .cur-text { white-space: pre-wrap; word-break: break-word; margin: 4px 0 10px; }
+    .cur-row { cursor: pointer; }
+    .cur-row.selected td { background: rgba(99,102,241,0.12); }
+    .cur-filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
   </style>
 </head>
 <body>
@@ -470,6 +487,7 @@
   <button class="tab-btn"        role="tab" aria-selected="false" aria-controls="tab-jobs"        data-tab="jobs">Jobs</button>
   <button class="tab-btn"        role="tab" aria-selected="false" aria-controls="tab-metrics"     data-tab="metrics">Metrics</button>
   <button class="tab-btn"        role="tab" aria-selected="false" aria-controls="tab-reports"     data-tab="reports">Reports</button>
+  <button class="tab-btn"        role="tab" aria-selected="false" aria-controls="tab-curation"    data-tab="curation">Curation</button>
 </nav>
 
 <!-- Settings Modal -->
@@ -600,6 +618,78 @@
       </div>
 
       <div id="reports-content" style="display:none;"></div>
+
+    </div>
+
+    <!-- ============================================================
+         TAB 5: CURATION (issue #154; same rules as python -m eval.curate)
+         ============================================================ -->
+    <div class="tab-panel" id="tab-curation" role="tabpanel">
+
+      <div class="toolbar">
+        <span class="toolbar-title">Curation</span>
+        <input class="cur-input" type="text" id="cur-collection" placeholder="Collection (all)" aria-label="Collection filter" />
+        <button class="btn btn-secondary" id="cur-refresh-btn">&#8635; Refresh</button>
+      </div>
+
+      <div id="cur-state" class="state-msg" style="display:none;"></div>
+
+      <div id="cur-content" style="display:none;">
+        <div class="card">
+          <div class="card-title">Quality signals</div>
+          <div id="cur-stats"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-title">Captured queries</div>
+          <div class="cur-filters">
+            <select class="cur-input" id="cur-q-rating" aria-label="Rating filter">
+              <option value="">Any rating</option><option value="up">Rated up</option><option value="down">Rated down</option>
+            </select>
+            <select class="cur-input" id="cur-q-outcome" aria-label="Outcome filter">
+              <option value="">Any outcome</option><option value="answered">answered</option><option value="no_source">no_source</option>
+              <option value="error">error</option><option value="incomplete">incomplete</option>
+            </select>
+            <select class="cur-input" id="cur-q-status" aria-label="Curation status filter">
+              <option value="">Any status</option><option value="new">new</option><option value="promoted">promoted</option><option value="rejected">rejected</option>
+            </select>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table"><thead><tr>
+              <th>Time</th><th>Collection</th><th>Outcome</th><th>Rating</th><th>Status</th><th>Question</th>
+            </tr></thead><tbody id="cur-queries"></tbody></table>
+          </div>
+          <div id="cur-query-detail" style="display:none; margin-top:16px;"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-title">Eval cases</div>
+          <div class="cur-filters">
+            <select class="cur-input" id="cur-c-status" aria-label="Case status filter">
+              <option value="needs_review">needs_review</option><option value="active">active</option>
+              <option value="retired">retired</option><option value="">all</option>
+            </select>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table"><thead><tr>
+              <th>Reviewed</th><th>Status</th><th>Type</th><th>Collection</th><th>Rating</th><th>Pending</th><th>Question</th>
+            </tr></thead><tbody id="cur-cases"></tbody></table>
+          </div>
+          <div id="cur-case-detail" style="display:none; margin-top:16px;"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-title">Export a collection</div>
+          <p class="text-muted" style="margin:0;">Downloads the active cases as an eval dataset. Save it as <code>eval/datasets/feedback-&lt;collection&gt;.json</code> for <code>eval.run_eval</code>; it holds real user questions, so keep it private.</p>
+          <div class="cur-form">
+            <label>Collection<input type="text" id="cur-export-collection" /></label>
+            <label class="inline"><input type="checkbox" id="cur-export-unknown" /> Allow unknown provenance</label>
+            <label class="inline"><input type="checkbox" id="cur-export-mixed" /> Allow mixed provenance</label>
+          </div>
+          <div class="cur-actions"><button class="btn btn-primary" id="cur-export-btn">Download</button></div>
+          <div class="cur-result" id="cur-export-result"></div>
+        </div>
+      </div>
 
     </div>
 
@@ -742,6 +832,7 @@
     if (name === 'jobs')        loadJobs();
     if (name === 'metrics')     loadMetrics();
     if (name === 'reports')     loadReports();
+    if (name === 'curation')    loadCuration();
   }
 
   tabBtns.forEach(function (btn) {
@@ -1474,6 +1565,389 @@
     }
 
     reportsContent.innerHTML = html;
+  }
+
+  /* ================================================================
+     TAB 5 — CURATION (issue #154)
+     Same operations and rules as `python -m eval.curate`; refusals come back with the
+     rule's message. User text is only ever set through textContent.
+     ================================================================ */
+
+  var CUR = '/admin/curation';
+  var curState       = document.getElementById('cur-state');
+  var curContent     = document.getElementById('cur-content');
+  var curCollection  = document.getElementById('cur-collection');
+  var curStats       = document.getElementById('cur-stats');
+  var curQueries     = document.getElementById('cur-queries');
+  var curQueryDetail = document.getElementById('cur-query-detail');
+  var curCases       = document.getElementById('cur-cases');
+  var curCaseDetail  = document.getElementById('cur-case-detail');
+  var CASE_BADGES = { active: 'badge-success', needs_review: 'badge-warning', retired: 'badge-muted' };
+
+  document.getElementById('cur-refresh-btn').addEventListener('click', loadCuration);
+  curCollection.addEventListener('change', loadCuration);
+  ['cur-q-rating', 'cur-q-outcome', 'cur-q-status'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', loadQueries);
+  });
+  document.getElementById('cur-c-status').addEventListener('change', loadCases);
+  document.getElementById('cur-export-btn').addEventListener('click', exportCollection);
+
+  function el(tag, className, text) {
+    var e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function errorMessage(status, body) {
+    var detail = body && body.detail;
+    if (Array.isArray(detail)) {
+      detail = detail.map(function (d) { return (d.loc || []).slice(-1)[0] + ': ' + d.msg; }).join('; ');
+    }
+    return 'Error ' + status + (detail ? ': ' + detail : '');
+  }
+
+  function curFetch(path, options) {
+    return apiFetch(CUR + path, options).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) {
+        if (!r.ok) {
+          var err = new Error(errorMessage(r.status, body));
+          err.status = r.status;
+          throw err;
+        }
+        return body;
+      });
+    });
+  }
+
+  function postJson(path, payload) {
+    return curFetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  function query(params) {
+    var parts = [];
+    Object.keys(params).forEach(function (k) {
+      if (params[k] !== '' && params[k] != null) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+    });
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+
+  function valueOf(id) { return document.getElementById(id).value.trim(); }
+  function orNull(text) { return text ? text : null; }
+  function pct(part, whole) { return whole ? (100 * part / whole).toFixed(1) + '%' : 'n/a'; }
+
+  // Several correct passages go in one box, separated by a line holding only "---".
+  function splitPassages(text) {
+    return text.split(/^\s*---\s*$/m).map(function (p) { return p.trim(); }).filter(function (p) { return p; });
+  }
+
+  function setResult(node, message, isError) {
+    node.textContent = message || '';
+    node.className = 'cur-result ' + (isError ? 'text-danger' : 'text-success');
+  }
+
+  function loadCuration() {
+    showStateMsg(curState, 'Loading curation…', false);
+    curFetch('/stats' + query({ collection: curCollection.value.trim() })).then(function (stats) {
+      curState.style.display = 'none';
+      curContent.style.display = '';
+      renderCurStats(stats);
+      loadQueries();
+      loadCases();
+    }).catch(function (err) {
+      curContent.style.display = 'none';
+      var hint = err.status === 403 && !getToken() ? ' — set your admin token in Settings (gear icon).' : '';
+      showStateMsg(curState, err.message + hint, true);
+    });
+  }
+
+  function renderCurStats(s) {
+    var outcomes = s.outcomes || {}, ratings = s.ratings || {}, cases = s.cases || {};
+    var total = Object.keys(outcomes).reduce(function (n, k) { return n + outcomes[k]; }, 0);
+    var rated = (ratings.up || 0) + (ratings.down || 0);
+    var rows = [['Queries', total]];
+    ['answered', 'no_source', 'error', 'incomplete'].forEach(function (o) {
+      rows.push(['  ' + o, (outcomes[o] || 0) + ' (' + pct(outcomes[o] || 0, total) + ')']);
+    });
+    rows.push(['Rated', rated + ' (' + pct(rated, total) + ' of queries)']);
+    rows.push(['Up / down', (ratings.up || 0) + ' / ' + (ratings.down || 0) + ' (thumbs-up rate ' + pct(ratings.up || 0, rated) + ')']);
+    rows.push(['Corrective retrieval', s.corrective_triggered + ' (' + pct(s.corrective_triggered, total) + ')']);
+    rows.push(['Verification failed', s.verification_failed + ' of ' + s.verification_ran + ' verified (' + pct(s.verification_failed, s.verification_ran) + ')']);
+    rows.push(['Eval cases', 'active ' + (cases.active || 0) + ', needs_review ' + (cases.needs_review || 0) + ', retired ' + (cases.retired || 0)]);
+    curStats.innerHTML = buildMetricRows(rows);
+  }
+
+  function fillTable(tbody, items, cells, onOpen, emptyText) {
+    tbody.innerHTML = '';
+    if (!items.length) {
+      var tr = el('tr');
+      var td = el('td', 'text-muted', emptyText);
+      td.colSpan = 8;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    items.forEach(function (item) {
+      var tr = el('tr', 'cur-row');
+      tr.tabIndex = 0;
+      cells(item).forEach(function (cell) {
+        var td = el('td');
+        if (cell instanceof Node) td.appendChild(cell); else td.textContent = cell == null ? '' : String(cell);
+        tr.appendChild(td);
+      });
+      function open() {
+        Array.prototype.forEach.call(tbody.children, function (row) { row.classList.remove('selected'); });
+        tr.classList.add('selected');
+        onOpen(item);
+      }
+      tr.addEventListener('click', open);
+      tr.addEventListener('keydown', function (e) { if (e.key === 'Enter') open(); });
+      tbody.appendChild(tr);
+    });
+  }
+
+  function loadQueries() {
+    var params = {
+      rating: valueOf('cur-q-rating'), outcome: valueOf('cur-q-outcome'),
+      status: valueOf('cur-q-status'), collection: curCollection.value.trim(),
+    };
+    curFetch('/queries' + query(params)).then(function (rows) {
+      fillTable(curQueries, rows, function (q) {
+        return [formatDate(q.created_at), q.collection_name || '-', q.outcome, q.rating || '-', q.curation_status, truncate(q.question, 90)];
+      }, function (q) { showQuery(q.query_id); }, 'No matching queries.');
+    }).catch(function (err) { fillTable(curQueries, [], null, null, err.message); });
+  }
+
+  function loadCases() {
+    var params = { status: valueOf('cur-c-status'), collection: curCollection.value.trim() };
+    curFetch('/cases' + query(params)).then(function (rows) {
+      fillTable(curCases, rows, function (c) {
+        var badge = el('span', 'badge ' + (CASE_BADGES[c.status] || 'badge-muted'), c.status);
+        return [formatDate(c.reviewed_at), badge, c.type, c.collection_name || '-', c.rating_at_review || '-', c.pending_rating || '-', truncate(c.question, 90)];
+      }, function (c) { showCase(c.case_id); }, 'No matching cases.');
+    }).catch(function (err) { fillTable(curCases, [], null, null, err.message); });
+  }
+
+  function refreshLists() {
+    curFetch('/stats' + query({ collection: curCollection.value.trim() })).then(renderCurStats).catch(function () {});
+    loadQueries();
+    loadCases();
+  }
+
+  function section(container, title) {
+    container.appendChild(el('div', 'sub-section-title', title));
+  }
+
+  function textBlock(container, label, text) {
+    container.appendChild(el('div', 'text-muted', label));
+    container.appendChild(el('div', 'cur-text', text == null || text === '' ? '(none)' : text));
+  }
+
+  function field(form, label, id, kind, placeholder, wide) {
+    var wrap = el('label', wide ? 'wide' : '', label);
+    var input = document.createElement(kind === 'textarea' ? 'textarea' : 'input');
+    if (kind !== 'textarea') input.type = 'text';
+    input.id = id;
+    if (placeholder) input.placeholder = placeholder;
+    wrap.appendChild(input);
+    form.appendChild(wrap);
+    return input;
+  }
+
+  function checkbox(form, label, id) {
+    var wrap = el('label', 'inline');
+    var input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = id;
+    wrap.appendChild(input);
+    wrap.appendChild(document.createTextNode(' ' + label));
+    form.appendChild(wrap);
+    return input;
+  }
+
+  function button(actions, label, primary, onClick) {
+    var b = el('button', 'btn ' + (primary ? 'btn-primary' : 'btn-secondary'), label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    actions.appendChild(b);
+    return b;
+  }
+
+  function showQuery(queryId, message) {
+    curFetch('/queries/' + encodeURIComponent(queryId)).then(function (q) {
+      renderQueryDetail(q, message);
+    }).catch(function (err) {
+      curQueryDetail.style.display = '';
+      curQueryDetail.innerHTML = '';
+      setResult(curQueryDetail.appendChild(el('div')), err.message, true);
+    });
+  }
+
+  function renderQueryDetail(q, message) {
+    var box = curQueryDetail;
+    box.innerHTML = '';
+    box.style.display = '';
+    section(box, 'Query ' + q.query_id);
+    var feedback = q.feedback || {};
+    box.appendChild(el('div', 'text-muted',
+      (q.collection_name || '-') + ' · ' + q.outcome + ' · rating ' + (feedback.rating || '-') +
+      ' · ' + q.curation_status + (q.curation_note ? ' (' + q.curation_note + ')' : '')));
+    textBlock(box, 'Question', q.question);
+    if (q.history_used) {
+      box.appendChild(el('div', 'text-danger', 'Asked with chat history: promoting needs a self-contained question.'));
+    }
+    textBlock(box, 'Answer', q.answer);
+    if (feedback.comment) textBlock(box, 'User comment', feedback.comment);
+    box.appendChild(el('div', 'text-muted', 'Sources (numbers for "Sources to keep")'));
+    if (!q.sources.length) box.appendChild(el('div', 'cur-text', '(none)'));
+    q.sources.forEach(function (s) {
+      box.appendChild(el('div', 'cur-text', '[' + s.n + '] ' + s.file + (s.page != null ? ' p.' + s.page : '') + '\n' + (s.excerpt || '(no excerpt)')));
+    });
+
+    var result = el('div', 'cur-result');
+    if (q.open_case) {
+      box.appendChild(el('div', 'text-muted',
+        'Has case ' + q.open_case.case_id + ' (' + q.open_case.status + '): review it under Eval cases.'));
+      box.appendChild(result);
+      if (message) setResult(result, message, false);
+      return;
+    }
+    var form = el('div', 'cur-form');
+    var sources = field(form, 'Sources to keep (--sources)', 'cur-p-sources', 'text', 'e.g. 1,3 (default: every cited excerpt)');
+    var question = field(form, 'Self-contained question (--question)', 'cur-p-question', 'text', q.history_used ? 'required: asked with history' : 'optional rewrite');
+    var type = field(form, 'Type (--type)', 'cur-p-type', 'text', 'factual');
+    var groundTruth = field(form, 'Ground truth (--ground-truth)', 'cur-p-gt', 'text', 'optional');
+    var passages = field(form, 'Correct passage(s) (--context-file)', 'cur-p-passages', 'textarea',
+      'Replaces the cited sources. Separate several with a line holding only ---', true);
+    var distractors = checkbox(form, 'The cited sources do not answer it: make a negative case (--distractors)', 'cur-p-distractors');
+    var note = field(form, 'Note (--note)', 'cur-p-note', 'text', 'optional', true);
+    box.appendChild(form);
+    var actions = el('div', 'cur-actions');
+    button(actions, 'Promote', true, function () {
+      postJson('/queries/' + encodeURIComponent(q.query_id) + '/promote', {
+        sources: orNull(sources.value.trim()),
+        passages: splitPassages(passages.value),
+        distractors: distractors.checked,
+        question: orNull(question.value.trim()),
+        type: orNull(type.value.trim()),
+        ground_truth: orNull(groundTruth.value.trim()),
+        note: orNull(note.value.trim()),
+      }).then(function (r) {
+        refreshLists();
+        showQuery(q.query_id, 'Promoted as case ' + r.case_id + ': ' + r.type + ', ' + r.context_count + ' context(s).');
+      }).catch(function (err) { setResult(result, err.message, true); });
+    });
+    button(actions, 'Reject', false, function () {
+      postJson('/queries/' + encodeURIComponent(q.query_id) + '/reject', { note: orNull(note.value.trim()) }).then(function () {
+        refreshLists();
+        showQuery(q.query_id, 'Rejected.');
+      }).catch(function (err) { setResult(result, err.message, true); });
+    });
+    box.appendChild(actions);
+    box.appendChild(result);
+    if (message) setResult(result, message, false);
+  }
+
+  function showCase(caseId, message) {
+    curFetch('/cases/' + encodeURIComponent(caseId)).then(function (c) {
+      renderCaseDetail(c, message);
+    }).catch(function (err) {
+      curCaseDetail.style.display = '';
+      curCaseDetail.innerHTML = '';
+      setResult(curCaseDetail.appendChild(el('div')), err.message, true);
+    });
+  }
+
+  function renderCaseDetail(c, message) {
+    var box = curCaseDetail;
+    box.innerHTML = '';
+    box.style.display = '';
+    section(box, 'Case ' + c.case_id);
+    box.appendChild(el('div', 'text-muted',
+      c.status + ' · ' + c.type + ' · ' + (c.collection_name || '-') + ' · rating at review ' +
+      (c.rating_at_review || '-') + (c.pending_rating ? ' · new rating ' + c.pending_rating : '') +
+      ' · query ' + c.query_id));
+    textBlock(box, 'Question', c.question);
+    if (c.original_question !== c.question) textBlock(box, 'Original question', c.original_question);
+    if (c.pending_comment) textBlock(box, 'New comment', c.pending_comment);
+    if (c.note) textBlock(box, 'Note', c.note);
+    box.appendChild(el('div', 'text-muted', 'Frozen contexts (numbers for "Contexts to keep")'));
+    if (!c.contexts.length) box.appendChild(el('div', 'cur-text', '(none)'));
+    c.contexts.forEach(function (ctx) { box.appendChild(el('div', 'cur-text', '[' + ctx.n + '] ' + ctx.text)); });
+
+    var result = el('div', 'cur-result');
+    if (c.status === 'retired') {
+      box.appendChild(el('div', 'text-muted', 'Retired: promote its query again to make a new case.'));
+      box.appendChild(result);
+      if (message) setResult(result, message, false);
+      return;
+    }
+    var form = el('div', 'cur-form');
+    var sources = field(form, 'Contexts to keep (--sources)', 'cur-r-sources', 'text', 'e.g. 1,2');
+    var question = field(form, 'New question (--question)', 'cur-r-question', 'text', 'optional rewording');
+    var passages = field(form, 'Correct passage(s) (--context-file)', 'cur-r-passages', 'textarea',
+      'Replaces the frozen contexts. Separate several with a line holding only ---', true);
+    var distractors = checkbox(form, 'Make it a negative case (--distractors)', 'cur-r-distractors');
+    var note = field(form, 'Note (--note)', 'cur-r-note', 'text', 'optional', true);
+    box.appendChild(form);
+
+    function send(payload, done) {
+      payload.note = orNull(note.value.trim());
+      postJson('/cases/' + encodeURIComponent(c.case_id) + '/review', payload).then(function (r) {
+        refreshLists();
+        showCase(c.case_id, done + ' Status: ' + r.status + '.');
+      }).catch(function (err) { setResult(result, err.message, true); });
+    }
+    var actions = el('div', 'cur-actions');
+    if (c.status === 'needs_review') {
+      button(actions, 'Accept new rating', true, function () { send({ accept: true }, 'Accepted.'); });
+    }
+    button(actions, 'Relabel', c.status !== 'needs_review', function () {
+      send({
+        sources: orNull(sources.value.trim()),
+        passages: splitPassages(passages.value),
+        distractors: distractors.checked,
+        question: orNull(question.value.trim()),
+      }, 'Relabelled.');
+    });
+    button(actions, 'Retire', false, function () { send({ retire: true }, 'Retired.'); });
+    box.appendChild(actions);
+    box.appendChild(result);
+    if (message) setResult(result, message, false);
+  }
+
+  function exportCollection() {
+    var result = document.getElementById('cur-export-result');
+    var collection = valueOf('cur-export-collection') || curCollection.value.trim();
+    if (!collection) { setResult(result, 'Enter a collection.', true); return; }
+    var params = {
+      collection: collection,
+      allow_unknown_provenance: document.getElementById('cur-export-unknown').checked ? 'true' : '',
+      allow_mixed_provenance: document.getElementById('cur-export-mixed').checked ? 'true' : '',
+    };
+    apiFetch(CUR + '/export' + query(params)).then(function (r) {
+      return r.text().then(function (text) {
+        var body = null;
+        try { body = JSON.parse(text); } catch (_) { body = null; }
+        if (!r.ok) { setResult(result, errorMessage(r.status, body), true); return; }
+        var match = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+        var name = match ? match[1] : 'feedback.json';
+        var url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setResult(result, 'Downloaded ' + name + ' (' + body.metadata.case_count + ' case(s)' +
+          (body.metadata.skipped_needs_review ? ', ' + body.metadata.skipped_needs_review + ' awaiting review left out' : '') + ').', false);
+      });
+    }).catch(function (err) { setResult(result, 'Network error: ' + err.message, true); });
   }
 
   /* ================================================================

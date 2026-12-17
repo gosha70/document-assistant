@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -34,6 +33,7 @@ from src.config.settings import get_settings
 from src.utils import curation
 from src.utils.curation import (
     DEFAULT_CASE_TYPE,
+    DEFAULT_LIST_LIMIT,
     OUTCOMES,
     RATING_DOWN,
     RATING_UP,
@@ -67,9 +67,7 @@ CONTENT_MAY_REMAIN = (
 EXPORT_FILE_MODE = 0o600
 SQLITE_HEADER = b"SQLite format 3\x00"
 
-DEFAULT_LIST_LIMIT = 50
 QUESTION_PREVIEW_CHARS = 70
-_UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
 
 class Incomplete(Exception):
     """The step took effect, but not completely; the message says what remains."""
@@ -266,7 +264,7 @@ def cmd_checkpoint(store: FeedbackStore, args: argparse.Namespace) -> None:
 
 
 def default_export_path(collection: str) -> Path:
-    return DATASETS_DIR / f"feedback-{_UNSAFE_FILENAME_CHARS.sub('_', collection)}.json"
+    return DATASETS_DIR / curation.export_filename(collection)
 
 
 def write_atomically(path: Path, data: dict[str, Any]) -> None:
