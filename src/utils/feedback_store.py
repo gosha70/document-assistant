@@ -29,7 +29,10 @@ from src.config.settings import FeedbackSettings, get_settings
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Written before every connection turned on secure_delete: earlier copies of rows can remain in
+# free space, so the first open at SCHEMA_VERSION vacuums the file once.
+_UNSCRUBBED_SCHEMA_VERSION = 1
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 
@@ -273,14 +276,14 @@ class FeedbackStore:
         self._warner = _Warner(_WARN_INTERVAL_SECONDS)
         self._purge_lock = threading.Lock()
         self._last_purge = time.monotonic()
-        # A secure delete whose checkpoint was blocked: the next one retries it.
-        self._checkpoint_pending = False
         self._prepare_file()
         conn = self._connect()
         try:
             conn.execute("PRAGMA journal_mode=WAL")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
             conn.executescript(_SCHEMA)
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            if version != _UNSCRUBBED_SCHEMA_VERSION or self._scrub(conn):
+                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
         finally:
             conn.close()
@@ -303,11 +306,29 @@ class FeedbackStore:
         os.close(fd)
         os.chmod(self._path, FILE_MODE)
 
+    def _scrub(self, conn: sqlite3.Connection) -> bool:
+        """Rebuild a file written without secure_delete, so no earlier row copies remain."""
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.OperationalError as e:
+            logger.warning("feedback store: could not vacuum %s (%s); will retry on the next open", self._path, e)
+            return False
+        if not self.checkpoint():
+            logger.warning(
+                "feedback store: another connection blocked the checkpoint after vacuuming %s; earlier "
+                "copies of rows may remain in the write-ahead log until the next checkpoint",
+                self._path,
+            )
+        return True
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path, timeout=self._timeout)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
+            # Every write overwrites the space it frees: a deleted row, and the earlier copy of a
+            # row that an update moved (finalization grows the row). Costs extra writes.
+            conn.execute("PRAGMA secure_delete=ON")
         except sqlite3.Error:
             conn.close()
             raise
@@ -601,27 +622,22 @@ class FeedbackStore:
         return busy == 0 and log_frames == checkpointed
 
     def _secure_delete(self, delete: Callable[[sqlite3.Connection], int]) -> DeleteResult:
-        """Run ``delete`` in one transaction with ``secure_delete`` on, then checkpoint.
+        """Run ``delete`` in one transaction, then checkpoint.
 
-        ``secure_delete`` makes SQLite overwrite the deleted content instead of leaving it in
-        free pages (it costs extra writes, so only these delete paths turn it on). The
-        checkpoint then copies the write-ahead log into the database and truncates it, so the
-        content does not survive in the WAL either. That needs no other connection to be
-        reading: ``checkpointed`` says whether it completed, and a blocked checkpoint is
-        retried by the next secure delete even if that one deletes nothing.
+        Every connection has ``secure_delete`` on, so SQLite overwrites the deleted content
+        instead of leaving it in free space. The checkpoint then copies the write-ahead log into
+        the database and truncates it, so no earlier page version survives in the WAL either.
+        That needs no other connection to be reading: ``checkpointed`` says whether it
+        completed. It runs even when nothing was deleted, so a pass after a blocked one (or
+        after a restart) finishes the earlier delete.
         """
         conn = self._connect()
         try:
-            conn.execute("PRAGMA secure_delete=ON")
             with conn:
                 deleted = delete(conn)
         finally:
             conn.close()
-        if not deleted and not self._checkpoint_pending:
-            return DeleteResult(deleted=0, checkpointed=True)
-        checkpointed = self.checkpoint()
-        self._checkpoint_pending = not checkpointed
-        return DeleteResult(deleted=deleted, checkpointed=checkpointed)
+        return DeleteResult(deleted=deleted, checkpointed=self.checkpoint())
 
     def delete_cases(self, case_ids: list[str]) -> DeleteResult:
         """Permanently delete cases (see ``_secure_delete``).
@@ -677,8 +693,8 @@ class FeedbackStore:
             logger.info("feedback store: purged %d query rows older than %d days", result.deleted, days)
         if not result.checkpointed:
             logger.warning(
-                "feedback store: another connection blocked the checkpoint after a purge; deleted text "
-                "may remain in the database files until the next retention pass"
+                "feedback store: another connection blocked the checkpoint after retention; deleted "
+                "text may remain in the database files until the next retention pass"
             )
         return result
 

@@ -24,8 +24,10 @@ snapshot.
   now: `python -m eval.curate purge <query_id>` (the query and its feedback, overwritten the
   same way, with the same exit 3). Retention deletes the same way too; when a reader blocks its
   checkpoint, the engine logs a warning and the next retention pass finishes it.
-- Overwriting deleted content costs extra writes, so only these deletes do it. An updated
-  rating comment is not overwritten: the old comment can stay in unused space in the file
-  until SQLite reuses it.
+- The store overwrites every piece of space it frees, including the earlier copy of a row that
+  an update moved (an answer being filled in, a rating comment changed). This costs extra
+  writes. A store created before this was in place is rebuilt once (`VACUUM`) the first time
+  it is opened afterwards, which removes copies left from that time; if another process holds
+  the write lock then, the engine logs a warning and the next open retries.
 - Neither touches files already exported here: re-export the collection, or delete its
   `feedback-<collection>.json`, to drop a case from an existing export.
