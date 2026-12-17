@@ -1769,10 +1769,18 @@
     return input;
   }
 
+  // onClick returns the request's promise; every button of the group stays disabled until it
+  // settles, so a double click cannot send the same promotion or review twice.
   function button(actions, label, primary, onClick) {
     var b = el('button', 'btn ' + (primary ? 'btn-primary' : 'btn-secondary'), label);
     b.type = 'button';
-    b.addEventListener('click', onClick);
+    b.addEventListener('click', function () {
+      var group = actions.querySelectorAll('button');
+      Array.prototype.forEach.call(group, function (x) { x.disabled = true; });
+      Promise.resolve(onClick()).then(function () {
+        Array.prototype.forEach.call(group, function (x) { x.disabled = false; });
+      });
+    });
     actions.appendChild(b);
     return b;
   }
@@ -1828,7 +1836,7 @@
     box.appendChild(form);
     var actions = el('div', 'cur-actions');
     button(actions, 'Promote', true, function () {
-      postJson('/queries/' + encodeURIComponent(q.query_id) + '/promote', {
+      return postJson('/queries/' + encodeURIComponent(q.query_id) + '/promote', {
         sources: orNull(sources.value.trim()),
         passages: splitPassages(passages.value),
         distractors: distractors.checked,
@@ -1842,7 +1850,7 @@
       }).catch(function (err) { setResult(result, err.message, true); });
     });
     button(actions, 'Reject', false, function () {
-      postJson('/queries/' + encodeURIComponent(q.query_id) + '/reject', { note: orNull(note.value.trim()) }).then(function () {
+      return postJson('/queries/' + encodeURIComponent(q.query_id) + '/reject', { note: orNull(note.value.trim()) }).then(function () {
         refreshLists();
         showQuery(q.query_id, 'Rejected.');
       }).catch(function (err) { setResult(result, err.message, true); });
@@ -1897,33 +1905,36 @@
 
     function send(payload, done) {
       payload.note = orNull(note.value.trim());
-      postJson('/cases/' + encodeURIComponent(c.case_id) + '/review', payload).then(function (r) {
+      return postJson('/cases/' + encodeURIComponent(c.case_id) + '/review', payload).then(function (r) {
         refreshLists();
         showCase(c.case_id, done + ' Status: ' + r.status + '.');
       }).catch(function (err) { setResult(result, err.message, true); });
     }
     var actions = el('div', 'cur-actions');
     if (c.status === 'needs_review') {
-      button(actions, 'Accept new rating', true, function () { send({ accept: true }, 'Accepted.'); });
+      button(actions, 'Accept new rating', true, function () { return send({ accept: true }, 'Accepted.'); });
     }
     button(actions, 'Relabel', c.status !== 'needs_review', function () {
-      send({
+      return send({
         sources: orNull(sources.value.trim()),
         passages: splitPassages(passages.value),
         distractors: distractors.checked,
         question: orNull(question.value.trim()),
       }, 'Relabelled.');
     });
-    button(actions, 'Retire', false, function () { send({ retire: true }, 'Retired.'); });
+    button(actions, 'Retire', false, function () { return send({ retire: true }, 'Retired.'); });
     box.appendChild(actions);
     box.appendChild(result);
     if (message) setResult(result, message, false);
   }
 
   function exportCollection() {
+    var exportBtn = document.getElementById('cur-export-btn');
+    if (exportBtn.disabled) return;
+    exportBtn.disabled = true;
     var result = document.getElementById('cur-export-result');
     var collection = valueOf('cur-export-collection') || curCollection.value.trim();
-    if (!collection) { setResult(result, 'Enter a collection.', true); return; }
+    if (!collection) { setResult(result, 'Enter a collection.', true); exportBtn.disabled = false; return; }
     var params = {
       collection: collection,
       allow_unknown_provenance: document.getElementById('cur-export-unknown').checked ? 'true' : '',
@@ -1947,7 +1958,9 @@
         setResult(result, 'Downloaded ' + name + ' (' + body.metadata.case_count + ' case(s)' +
           (body.metadata.skipped_needs_review ? ', ' + body.metadata.skipped_needs_review + ' awaiting review left out' : '') + ').', false);
       });
-    }).catch(function (err) { setResult(result, 'Network error: ' + err.message, true); });
+    }).catch(function (err) {
+      setResult(result, 'Network error: ' + err.message, true);
+    }).then(function () { exportBtn.disabled = false; });
   }
 
   /* ================================================================

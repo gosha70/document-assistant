@@ -10,6 +10,7 @@ labels its controls with the same names).
 from __future__ import annotations
 
 import re
+import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -39,7 +40,6 @@ SAMPLE_ORIGIN = "feedback"
 DATASET_VERSION = "1.0.0"
 PROVENANCE_OBSERVED = "observed"
 
-DEFAULT_LIST_LIMIT = 50
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
 
 DOWN_NEEDS_DECISION = (
@@ -60,6 +60,14 @@ class NotFound(Refusal):
     """The query or case does not exist (never captured, purged, or deleted)."""
 
 
+class InvalidRequest(Refusal):
+    """The options themselves are wrong (malformed, empty, or a combination that is never allowed)."""
+
+
+ACCEPT_RETIRE_ALONE = "--accept and --retire are used alone"
+CASE_CHANGED = "the case changed while it was being reviewed (a new rating arrived): reload it and review again"
+
+
 @dataclass(frozen=True)
 class Label:
     type: str
@@ -76,14 +84,14 @@ def select(items: Sequence[str], spec: Optional[str]) -> list[str]:
     try:
         indices = [int(part) for part in spec.split(",") if part.strip()]
     except ValueError as e:
-        raise Refusal(f"--sources takes numbers like 1,3 (got {spec!r})") from e
+        raise InvalidRequest(f"--sources takes numbers like 1,3 (got {spec!r})") from e
     if not indices:
-        raise Refusal("--sources selects nothing")
+        raise InvalidRequest("--sources selects nothing")
     if len(set(indices)) != len(indices):
-        raise Refusal(f"--sources repeats a number ({spec})")
+        raise InvalidRequest(f"--sources repeats a number ({spec})")
     out_of_range = [i for i in indices if not 1 <= i <= len(items)]
     if out_of_range:
-        raise Refusal(f"--sources {out_of_range} out of range: there are {len(items)} to choose from")
+        raise InvalidRequest(f"--sources {out_of_range} out of range: there are {len(items)} to choose from")
     return [items[i - 1] for i in indices]
 
 
@@ -120,15 +128,15 @@ def label_promotion(
     """
     has_cited = any(cited)
     if context_files and (distractors or sources is not None):
-        raise Refusal("--context-file replaces the cited passages: do not combine it with --sources or --distractors")
+        raise InvalidRequest("--context-file replaces the cited passages: do not combine it with --sources or --distractors")
     if distractors:
         if case_type not in (None, NEGATIVE_CASE_TYPE):
-            raise Refusal(f"--distractors makes a {NEGATIVE_CASE_TYPE} case; --type {case_type} conflicts")
+            raise InvalidRequest(f"--distractors makes a {NEGATIVE_CASE_TYPE} case; --type {case_type} conflicts")
         if outcome != OUTCOME_ANSWERED or not has_cited:
             raise Refusal(f"--distractors needs cited passages to avoid; this {outcome} query has none")
         return Label(NEGATIVE_CASE_TYPE, select_cited(cited, sources))
     if case_type == NEGATIVE_CASE_TYPE:
-        raise Refusal(f"a {NEGATIVE_CASE_TYPE} case is made with --distractors")
+        raise InvalidRequest(f"a {NEGATIVE_CASE_TYPE} case is made with --distractors")
     if context_files:
         return Label(case_type or DEFAULT_CASE_TYPE, list(context_files))
     if outcome != OUTCOME_ANSWERED or not has_cited:
@@ -147,7 +155,7 @@ def label_review(
 ) -> Label:
     """Relabel a frozen case from its own snapshot (the source query may be gone)."""
     if context_files and (distractors or sources is not None):
-        raise Refusal("--context-file replaces the frozen contexts: do not combine it with --sources or --distractors")
+        raise InvalidRequest("--context-file replaces the frozen contexts: do not combine it with --sources or --distractors")
     frozen = case["contexts"]
     if context_files:
         case_type = case["type"] if case["type"] != NEGATIVE_CASE_TYPE else DEFAULT_CASE_TYPE
@@ -163,8 +171,18 @@ def require_passages(texts: Sequence[str]) -> list[str]:
     """Correct passages given as text: stripped, and none may be empty."""
     passages = [text.strip() for text in texts]
     if any(not text for text in passages):
-        raise Refusal("a --context-file passage is empty")
+        raise InvalidRequest("a --context-file passage is empty")
     return passages
+
+
+def clean_question(question: Optional[str]) -> Optional[str]:
+    """A rewritten question, stripped; ``None`` when not given, refused when blank."""
+    if question is None:
+        return None
+    question = question.strip()
+    if not question:
+        raise InvalidRequest("--question is empty")
+    return question
 
 
 def keep_note(case: dict[str, Any], note: Optional[str]) -> Optional[str]:
@@ -226,6 +244,7 @@ def promote(
     note: Optional[str] = None,
 ) -> tuple[str, Label]:
     """Freeze a query into a new active eval case; returns its id and label."""
+    question = clean_question(question)
     query = require_query(store, query_id)
     existing = store.open_case_for(query_id)
     if existing is not None:
@@ -246,24 +265,28 @@ def promote(
         case_type=case_type,
     )
     case_id = uuid.uuid4().hex
-    store.promote(
-        {
-            "case_id": case_id,
-            "query_id": query_id,
-            "collection_name": query["collection_name"],
-            "question": question or query["question"],
-            "original_question": query["question"],
-            "history_used": query["history_used"],
-            "type": label.type,
-            "contexts": label.contexts,
-            "ground_truth": ground_truth,
-            "rating_at_review": rating,
-            "provenance": query["provenance"],
-            "status": CASE_ACTIVE,
-            "reviewed_at": utc_now(),
-            "note": note,
-        }
-    )
+    try:
+        store.promote(
+            {
+                "case_id": case_id,
+                "query_id": query_id,
+                "collection_name": query["collection_name"],
+                "question": question or query["question"],
+                "original_question": query["question"],
+                "history_used": query["history_used"],
+                "type": label.type,
+                "contexts": label.contexts,
+                "ground_truth": ground_truth,
+                "rating_at_review": rating,
+                "provenance": query["provenance"],
+                "status": CASE_ACTIVE,
+                "reviewed_at": utc_now(),
+                "note": note,
+            }
+        )
+    except sqlite3.IntegrityError as e:
+        # Another promotion of the same query won the race (one open case per query).
+        raise Refusal(f"query {query_id} already has an open case: reload it") from e
     return case_id, label
 
 
@@ -296,16 +319,23 @@ def review(
     question: Optional[str] = None,
     note: Optional[str] = None,
 ) -> str:
-    """Re-review a case from its frozen snapshot; returns its new status."""
+    """Re-review a case from its frozen snapshot; returns its new status.
+
+    Writes only while the case still has the status and pending rating that were read, so a
+    rating that arrives meanwhile is not overwritten (the curator is asked to reload).
+    """
+    question = clean_question(question)
     case = require_case(store, case_id)
+    seen = {"status": case["status"], "pending_rating": case["pending_rating"]}
     if case["status"] == CASE_RETIRED:
         raise Refusal("this case is retired: promote its query again to make a new case")
     relabel = sources is not None or bool(passages) or distractors or question is not None
     if accept or retire:
         if relabel or (accept and retire):
-            raise Refusal("--accept and --retire are used alone")
+            raise InvalidRequest(ACCEPT_RETIRE_ALONE)
         if retire:
-            store.update_case(case_id, {"status": CASE_RETIRED, "note": keep_note(case, note)})
+            if not store.update_case(case_id, {"status": CASE_RETIRED, "note": keep_note(case, note)}, expect=seen):
+                raise Refusal(CASE_CHANGED)
             return CASE_RETIRED
         if case["status"] != CASE_NEEDS_REVIEW:
             raise Refusal("--accept applies to a case in needs_review; this one is active")
@@ -318,7 +348,7 @@ def review(
         fields: dict[str, Any] = {"rating_at_review": case["pending_rating"]}
     else:
         if not relabel:
-            raise Refusal("nothing to do: pass --accept, --retire, --question or a relabel option")
+            raise InvalidRequest("nothing to do: pass --accept, --retire, --question or a relabel option")
         effective_rating = case["pending_rating"] if case["status"] == CASE_NEEDS_REVIEW else case["rating_at_review"]
         context_files = require_passages(passages)
         label = label_review(case, sources=sources, context_files=context_files, distractors=distractors)
@@ -335,7 +365,7 @@ def review(
         fields = {"type": label.type, "contexts": label.contexts, "rating_at_review": effective_rating}
         if question is not None:
             fields["question"] = question
-    store.update_case(
+    updated = store.update_case(
         case_id,
         {
             **fields,
@@ -345,7 +375,10 @@ def review(
             "reviewed_at": utc_now(),
             "note": keep_note(case, note),
         },
+        expect=seen,
     )
+    if not updated:
+        raise Refusal(CASE_CHANGED)
     return CASE_ACTIVE
 
 

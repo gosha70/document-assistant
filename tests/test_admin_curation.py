@@ -1,6 +1,7 @@
 """Curation in the admin console: /admin/curation/* through the real app (issue #154)."""
 
 import json
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from src.api.main import create_app
 from src.api.routes import curation as routes
 from src.utils import curation
+from src.config.settings import get_settings
 from src.utils.feedback_store import CASE_ACTIVE, CASE_NEEDS_REVIEW, CASE_RETIRED, get_feedback_store
 from tests.test_eval_curate import UNKNOWN, add_query
 
@@ -103,7 +105,8 @@ def test_queries_filter_and_validate(store, client):
     assert [r["query_id"] for r in rows] == ["q2"]
     assert client.get(f"{BASE}/queries", params={"rating": "meh"}, headers=ADMIN).status_code == 422
     assert client.get(f"{BASE}/queries", params={"limit": 0}, headers=ADMIN).status_code == 422
-    assert client.get(f"{BASE}/queries", params={"limit": routes.MAX_LIST_LIMIT + 1}, headers=ADMIN).status_code == 422
+    too_many = get_settings().feedback.curation_list_max + 1
+    assert client.get(f"{BASE}/queries", params={"limit": too_many}, headers=ADMIN).status_code == 422
 
 
 def test_query_detail_numbers_sources_and_404s(store, client):
@@ -143,7 +146,7 @@ def test_a_down_rated_query_needs_a_decision(store, client):
 def test_promote_refuses_an_empty_passage_and_unknown_fields(store, client):
     add_query(store, "q1", rating="down")
     empty = client.post(f"{BASE}/queries/q1/promote", json={"passages": ["  "]}, headers=ADMIN)
-    assert empty.status_code == 409 and "empty" in empty.json()["detail"]
+    assert empty.status_code == 422 and "empty" in empty.json()["detail"]
     assert client.post(f"{BASE}/queries/q1/promote", json={"context_file": ["x"]}, headers=ADMIN).status_code == 422
     assert store.list_cases() == []
 
@@ -242,3 +245,94 @@ def test_a_static_prefix_does_not_open_other_routes(auth_on, client, path):
     response = client.get(path)
     assert response.status_code in (403, 404)
     assert "outcomes" not in response.text
+
+
+
+# ----------------------------------------------------------------------------- review of PR #167
+
+
+def test_a_second_promotion_that_loses_the_race_is_a_refusal_not_a_500(store, client, monkeypatch):
+    """Two clicks (or two admins) both pass the open-case check; the unique index stops the second."""
+    add_query(store, "q1", rating="up")
+    assert client.post(f"{BASE}/queries/q1/promote", json={}, headers=ADMIN).status_code == 200
+    monkeypatch.setattr(store, "open_case_for", lambda query_id: None)  # as if read before the first insert
+    response = client.post(f"{BASE}/queries/q1/promote", json={}, headers=ADMIN)
+    assert response.status_code == 409 and "already has an open case" in response.json()["detail"]
+    assert len(store.list_cases()) == 1
+
+
+def test_a_rating_that_arrives_during_a_review_is_not_overwritten(store, client, monkeypatch):
+    add_query(store, "q1", rating="up")
+    client.post(f"{BASE}/queries/q1/promote", json={}, headers=ADMIN)
+    case_id = only_case(store)["case_id"]
+    real_get_case = store.get_case
+
+    def read_then_user_rates(cid):
+        case = real_get_case(cid)
+        store.set_feedback("q1", "down", "wrong after all")  # lands between the read and the write
+        return case
+
+    monkeypatch.setattr(store, "get_case", read_then_user_rates)
+    response = client.post(f"{BASE}/cases/{case_id}/review", json={"sources": "1"}, headers=ADMIN)
+    assert response.status_code == 409 and response.json()["detail"] == curation.CASE_CHANGED
+    monkeypatch.setattr(store, "get_case", real_get_case)
+    case = store.get_case(case_id)
+    assert (case["status"], case["pending_rating"]) == (CASE_NEEDS_REVIEW, "down")
+    assert len(case["contexts"]) == 2
+
+
+def test_a_store_error_is_503_not_500(store, client, monkeypatch):
+    def locked(**kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "list_queries", locked)
+    response = client.get(f"{BASE}/queries", headers=ADMIN)
+    assert response.status_code == 503 and response.json()["detail"] == routes.STORE_BUSY_DETAIL
+
+
+def test_since_days_is_bounded(store, client):
+    response = client.get(f"{BASE}/stats", params={"since_days": 1_000_000_000}, headers=ADMIN)
+    assert response.status_code == 422
+    assert client.get(f"{BASE}/stats", params={"since_days": routes.MAX_SINCE_DAYS}, headers=ADMIN).status_code == 200
+
+
+def test_a_blank_question_is_refused(store, client):
+    add_query(store, "q1", rating="up", history_used=True)
+    blank = client.post(f"{BASE}/queries/q1/promote", json={"question": "   "}, headers=ADMIN)
+    assert blank.status_code == 422 and "--question is empty" in blank.json()["detail"]
+    ok = client.post(f"{BASE}/queries/q1/promote", json={"question": " What is alpha? "}, headers=ADMIN)
+    case_id = ok.json()["case_id"]
+    assert store.get_case(case_id)["question"] == "What is alpha?"
+    review = client.post(f"{BASE}/cases/{case_id}/review", json={"question": ""}, headers=ADMIN)
+    assert review.status_code == 422
+    assert store.get_case(case_id)["question"] == "What is alpha?"
+
+
+@pytest.mark.parametrize(
+    "payload, detail",
+    [
+        ({"sources": "x"}, "--sources takes numbers"),
+        ({"sources": "9"}, "out of range"),
+        ({"sources": "1", "passages": ["p"]}, "do not combine"),
+    ],
+)
+def test_malformed_options_are_422_and_state_conflicts_409(store, client, payload, detail):
+    add_query(store, "q1", rating="up")
+    response = client.post(f"{BASE}/queries/q1/promote", json=payload, headers=ADMIN)
+    assert response.status_code == 422 and detail in response.json()["detail"]
+
+
+def test_review_with_nothing_to_do_or_accept_and_retire_is_422(store, client):
+    case_id = promoted_then_rerated(store, client, "down")
+    assert client.post(f"{BASE}/cases/{case_id}/review", json={}, headers=ADMIN).status_code == 422
+    both = client.post(f"{BASE}/cases/{case_id}/review", json={"accept": True, "retire": True}, headers=ADMIN)
+    assert both.status_code == 422 and both.json()["detail"] == curation.ACCEPT_RETIRE_ALONE
+
+
+def test_cases_are_limited(store, client):
+    for qid in ("q1", "q2", "q3"):
+        add_query(store, qid, rating="up")
+        client.post(f"{BASE}/queries/{qid}/promote", json={}, headers=ADMIN)
+    assert len(client.get(f"{BASE}/cases", params={"limit": 2}, headers=ADMIN).json()) == 2
+    too_many = get_settings().feedback.curation_list_max + 1
+    assert client.get(f"{BASE}/cases", params={"limit": too_many}, headers=ADMIN).status_code == 422

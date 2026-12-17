@@ -33,7 +33,7 @@ from src.config.settings import get_settings
 from src.utils import curation
 from src.utils.curation import (
     DEFAULT_CASE_TYPE,
-    DEFAULT_LIST_LIMIT,
+    ACCEPT_RETIRE_ALONE,
     OUTCOMES,
     RATING_DOWN,
     RATING_UP,
@@ -195,6 +195,8 @@ def cmd_cases(store: FeedbackStore, args: argparse.Namespace) -> None:
 
 
 def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
+    if (args.accept or args.retire) and args.context_file:
+        raise Refusal(ACCEPT_RETIRE_ALONE)  # before reading files that would not be used
     status = curation.review(
         store,
         args.case_id,
@@ -315,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--outcome", choices=OUTCOMES)
     p.add_argument("--status", choices=CURATION_STATUSES)
     p.add_argument("--collection")
-    p.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
+    p.add_argument("--limit", type=int, default=get_settings().feedback.curation_list_limit)
 
     p = sub.add_parser("show", help="one query with numbered sources (or a case with --case)")
     p.add_argument("id")
