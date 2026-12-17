@@ -1,4 +1,7 @@
+import hmac
 import logging
+from typing import Optional
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -19,6 +22,13 @@ USER_PATH_PREFIXES = ("/chat", "/ingest", "/feedback")
 
 # Routes that require admin-level auth
 ADMIN_PATH_PREFIX = "/admin"
+
+
+def _token_matches(token: str, expected: Optional[str]) -> bool:
+    """Constant-time comparison, so response timing does not reveal how much of a token matched."""
+    if not expected:
+        return False
+    return hmac.compare_digest(token.encode(), expected.encode())
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -57,18 +67,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Admin routes require admin token
         if path.startswith(ADMIN_PATH_PREFIX):
-            if not token or token != settings.auth.admin_token:
+            if not token or not _token_matches(token, settings.auth.admin_token):
                 return JSONResponse(status_code=403, content={"detail": "Admin access denied"})
             return await call_next(request)
 
         # All other protected routes accept either user or admin token
-        valid_tokens = set()
-        if settings.auth.admin_token:
-            valid_tokens.add(settings.auth.admin_token)
-        if settings.auth.user_token:
-            valid_tokens.add(settings.auth.user_token)
-
-        if not token or token not in valid_tokens:
+        accepted = (settings.auth.admin_token, settings.auth.user_token)
+        if not token or not any(_token_matches(token, expected) for expected in accepted):
             return JSONResponse(status_code=403, content={"detail": "Authentication required"})
 
         return await call_next(request)

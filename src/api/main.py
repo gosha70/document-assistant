@@ -326,7 +326,9 @@ def create_app() -> FastAPI:
     def root():
         return RedirectResponse(url="/static/index.html")
 
-    # Serve the chat UI from /static
+    # Serve the chat UI from /static. Everything under static/ and app/assets/ is served without
+    # a token even when auth is on (src/api/middleware/auth.py, PUBLIC_PATH_PREFIXES): never put
+    # data, configuration or secrets there.
     _static_dir = os.path.join(os.path.dirname(__file__), "..", "..", "static")
     if os.path.isdir(_static_dir):
         app.mount("/static", StaticFiles(directory=_static_dir), name="static")

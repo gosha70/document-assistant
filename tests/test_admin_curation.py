@@ -336,3 +336,8 @@ def test_cases_are_limited(store, client):
     assert len(client.get(f"{BASE}/cases", params={"limit": 2}, headers=ADMIN).json()) == 2
     too_many = get_settings().feedback.curation_list_max + 1
     assert client.get(f"{BASE}/cases", params={"limit": too_many}, headers=ADMIN).status_code == 422
+
+
+def test_a_token_that_only_shares_a_prefix_is_refused(auth_on, client):
+    assert client.get(f"{BASE}/stats", headers={"Authorization": "Bearer admin-secre"}).status_code == 403
+    assert client.get(f"{BASE}/stats", headers={"Authorization": "Bearer admin-secretX"}).status_code == 403
