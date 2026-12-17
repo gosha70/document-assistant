@@ -10,9 +10,9 @@ engine:
   # Repository the generated compose file builds the engine from.
   repo_url: "https://github.com/gosha70/document-assistant.git"
   # Default --engine-ref: a release tag that carries engine contract version >= min_contract_version.
-  default_ref: "v1.1.0"
+  default_ref: "v1.2.0"
   # Minimum engine ENGINE_CONTRACT_VERSION the templates need (checked by the gateway's /ready).
-  min_contract_version: 1
+  min_contract_version: 3
 
 git:
   # Every git call (ls-remote, init, fetch) is killed after this many seconds.

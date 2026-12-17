@@ -7,6 +7,10 @@ from .error_event import ErrorEvent
 from .error_event_code import ErrorEventCode
 from .error_response import ErrorResponse
 from .error_response_code import ErrorResponseCode
+from .feedback_request import FeedbackRequest
+from .feedback_request_rating import FeedbackRequestRating
+from .feedback_response import FeedbackResponse
+from .feedback_response_rating import FeedbackResponseRating
 from .health_response_health import HealthResponseHealth
 from .history_turn import HistoryTurn
 from .history_turn_role import HistoryTurnRole
@@ -33,6 +37,10 @@ __all__ = (
     "ErrorEventCode",
     "ErrorResponse",
     "ErrorResponseCode",
+    "FeedbackRequest",
+    "FeedbackRequestRating",
+    "FeedbackResponse",
+    "FeedbackResponseRating",
     "HealthResponseHealth",
     "HistoryTurn",
     "HistoryTurnRole",

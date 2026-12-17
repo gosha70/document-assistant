@@ -5,7 +5,9 @@
 Waits for /ready, uploads the sample corpus with the generated client, waits for the ingest
 job, then asserts that /query returns a non-empty answer whose first source carries
 document_id, chunk_id, score, score_type and snippet, and that /query/stream (read with
-client_stream.py) ends with `done` after a non-empty `sources` event. Exits non-zero on any
+client_stream.py) ends with `done` after a non-empty `sources` event. When the engine captures
+queries (the answer carries a `query_id`), it also rates the answer through POST /feedback;
+with SMOKE_REQUIRE_FEEDBACK=1 a missing `query_id` is a failure. Exits non-zero on any
 failure. `document-assistant scaffold --smoke`, tests/test_smoke.py and the compose workflow
 all run this same check.
 """
@@ -26,10 +28,13 @@ for _path in (HERE, HERE / "client"):
 import httpx2  # noqa: E402
 from client_stream import stream_query  # noqa: E402
 from rag_service_client import Client  # noqa: E402
-from rag_service_client.api.default import get_ingest_job, ingest, query, ready  # noqa: E402
+from rag_service_client.api.default import feedback, get_ingest_job, ingest, query, ready  # noqa: E402
 from rag_service_client.models import (  # noqa: E402
     DoneEvent,
     ErrorEvent,
+    FeedbackRequest,
+    FeedbackRequestRating,
+    FeedbackResponse,
     IngestIngestUpload,
     IngestIngestUploadDuplicateStrategy,
     QueryRequest,
@@ -51,6 +56,7 @@ DEFAULT_JOB_TIMEOUT_SECONDS = 600.0
 READY_TIMEOUT_ENV = "SMOKE_READY_TIMEOUT_SECONDS"
 JOB_TIMEOUT_ENV = "SMOKE_JOB_TIMEOUT_SECONDS"
 REQUEST_TIMEOUT_ENV = "SMOKE_REQUEST_TIMEOUT_SECONDS"
+REQUIRE_FEEDBACK_ENV = "SMOKE_REQUIRE_FEEDBACK"
 
 
 class SmokeFailure(AssertionError):
@@ -110,13 +116,36 @@ def check_query(client: Client) -> QueryResponse:
     return answer
 
 
-def check_stream(client: Client) -> None:
+def _query_id(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def check_feedback(client: Client, answer: QueryResponse, required: bool) -> bool:
+    """Rate the answer through POST /feedback when it carries a query_id; returns whether it did."""
+    query_id = _query_id(answer.query_id)
+    if query_id is None:
+        _check(not required, "POST /query returned no query_id: is query capture on in the engine?")
+        return False
+    body = FeedbackRequest(query_id=query_id, rating=FeedbackRequestRating.UP)
+    response = feedback.sync_detailed(client=client, body=body, x_client_id=CLIENT_ID)
+    _check(response.status_code == 200, f"POST /feedback returned {response.status_code}: {response.content[:300]!r}")
+    saved = response.parsed
+    _check(
+        isinstance(saved, FeedbackResponse) and saved.query_id == query_id and saved.rating.value == "up",
+        "POST /feedback did not confirm the rating",
+    )
+    return True
+
+
+def check_stream(client: Client, require_query_id: bool) -> None:
     events = list(stream_query(client, QueryRequest(question=QUESTION), headers={"X-Client-ID": CLIENT_ID}))
     errors = [e for e in events if isinstance(e, ErrorEvent)]
     _check(not errors, f"the stream ended with an error: {errors[0].code if errors else ''}")
     _check(bool(events) and isinstance(events[-1], DoneEvent), "the stream did not end with done")
     sources = [e for e in events if isinstance(e, SourcesEvent)]
     _check(len(sources) == 1 and bool(sources[0].sources), "the stream sent no sources")
+    if require_query_id:
+        _check(_query_id(sources[0].query_id) is not None, "the stream's sources event has no query_id")
 
 
 def run_smoke(
@@ -124,8 +153,12 @@ def run_smoke(
     ready_timeout: float = DEFAULT_READY_TIMEOUT_SECONDS,
     job_timeout: float = DEFAULT_JOB_TIMEOUT_SECONDS,
     request_timeout: float = REQUEST_TIMEOUT_SECONDS,
+    require_feedback: bool = False,
 ) -> QueryResponse:
     """Run the whole check; returns the /query answer, raises SmokeFailure on failure.
+
+    The answer is rated through POST /feedback when it carries a ``query_id``;
+    ``require_feedback`` makes a missing ``query_id`` (engine capture off) a failure.
 
     Every request is bounded by ``request_timeout``, so a hung service fails the check
     instead of stalling it.
@@ -135,7 +168,8 @@ def run_smoke(
             wait_ready(client, ready_timeout)
             ingest_sample_corpus(client, job_timeout)
             answer = check_query(client)
-            check_stream(client)
+            check_feedback(client, answer, require_feedback)
+            check_stream(client, require_query_id=require_feedback)
     except httpx2.TimeoutException as e:
         raise SmokeFailure(f"a request took longer than {request_timeout:g}s ({type(e).__name__})") from e
     except httpx2.HTTPError as e:
@@ -159,12 +193,15 @@ def main(argv: list[str]) -> int:
             ready_timeout=_seconds(READY_TIMEOUT_ENV, DEFAULT_READY_TIMEOUT_SECONDS),
             job_timeout=_seconds(JOB_TIMEOUT_ENV, DEFAULT_JOB_TIMEOUT_SECONDS),
             request_timeout=_seconds(REQUEST_TIMEOUT_ENV, REQUEST_TIMEOUT_SECONDS),
+            require_feedback=os.environ.get(REQUIRE_FEEDBACK_ENV) == "1",
         )
     except SmokeFailure as failure:
         print(f"smoke: FAILED: {failure}", file=sys.stderr)
         return 1
     source = answer.sources[0]
     print(f"smoke: passed. Answer cites {source.document_id} (score {source.score:.3f}): {answer.answer[:120]}")
+    if _query_id(answer.query_id) is not None:
+        print("smoke: rated the answer through POST /feedback")
     return 0
 
 

@@ -29,6 +29,8 @@ _ENGINE_CODES: dict[str, tuple[int, str]] = {
     "engine_unavailable": (HTTPStatus.SERVICE_UNAVAILABLE, contract.CODE_ENGINE_UNAVAILABLE),
     "engine_error": (HTTPStatus.BAD_GATEWAY, contract.CODE_ENGINE_ERROR),
     "ingest_failed": (HTTPStatus.BAD_GATEWAY, contract.CODE_ENGINE_ERROR),
+    "unknown_query": (HTTPStatus.NOT_FOUND, contract.CODE_NOT_FOUND),
+    "feedback_disabled": (HTTPStatus.SERVICE_UNAVAILABLE, contract.CODE_FEEDBACK_DISABLED),
 }
 # Engine statuses used only when the engine response carries no code.
 _ENGINE_STATUSES: dict[int, tuple[int, str]] = {
@@ -48,6 +50,7 @@ _MESSAGES: dict[str, str] = {
     contract.CODE_ENGINE_UNAVAILABLE: "The RAG engine is unavailable.",
     contract.CODE_ENGINE_AUTH_FAILED: "The gateway could not authenticate to the RAG engine.",
     contract.CODE_ENGINE_ERROR: "The RAG engine failed.",
+    contract.CODE_FEEDBACK_DISABLED: "The RAG engine does not capture queries, so answers cannot be rated.",
 }
 
 

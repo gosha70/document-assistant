@@ -141,6 +141,7 @@ def _engine_config(base: Path, stub_port: int) -> Path:
     config: dict[str, Any] = yaml.safe_load(ENGINE_CONFIG.read_text(encoding="utf-8"))
     config["llm"]["base_url"] = f"http://{LOCALHOST}:{stub_port}/v1"
     config["vectorstore"]["persist_directory"] = str(base / "chroma")
+    config["feedback"]["db_path"] = str(base / "feedback" / "feedback.sqlite3")
     path = base / "engine.yaml"
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     return path
@@ -213,6 +214,8 @@ def run_smoke(project: Path, settings: dict[str, Any]) -> int:
             **env,
             "SMOKE_READY_TIMEOUT_SECONDS": str(settings["ready_timeout_seconds"]),
             "SMOKE_JOB_TIMEOUT_SECONDS": str(settings["job_timeout_seconds"]),
+            # The smoke engine captures queries, so the answer must be rateable (issue #152).
+            "SMOKE_REQUIRE_FEEDBACK": "1",
         }
         # Runs the generated project's own check: plain Python, fixed argv.
         check = subprocess.run(  # nosec B603

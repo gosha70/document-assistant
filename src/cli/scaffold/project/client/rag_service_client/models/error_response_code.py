@@ -8,6 +8,7 @@ class ErrorResponseCode(StrEnum):
     ENGINE_ERROR = "engine_error"
     ENGINE_INCOMPATIBLE = "engine_incompatible"
     ENGINE_UNAVAILABLE = "engine_unavailable"
+    FEEDBACK_DISABLED = "feedback_disabled"
     INGEST_QUEUE_FULL = "ingest_queue_full"
     INVALID_CORPUS = "invalid_corpus"
     INVALID_REQUEST = "invalid_request"

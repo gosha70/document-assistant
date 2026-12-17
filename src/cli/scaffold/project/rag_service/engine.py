@@ -17,7 +17,7 @@ from rag_service import contract
 from rag_service.config import EngineSettings
 from rag_service.errors import GatewayError, map_engine_response, map_transport_error
 from rag_service.request_id import current_request_id
-from rag_service.schemas import QueryRequest
+from rag_service.schemas import FeedbackRequest, QueryRequest
 
 
 def engine_query_payload(request: QueryRequest) -> dict[str, Any]:
@@ -85,6 +85,16 @@ class EngineClient:
             or not isinstance(body.get("answer"), str)
             or not isinstance(body.get("sources"), list)
         ):
+            raise GatewayError(502, contract.CODE_ENGINE_ERROR, "The RAG engine returned an unexpected response.")
+        return body
+
+    async def feedback(self, request: FeedbackRequest) -> dict[str, Any]:
+        """Forward a rating to the engine ``/feedback``; raise a mapped GatewayError on failure."""
+        response = await self._send("POST", contract.ENGINE_FEEDBACK, json=request.model_dump(exclude_none=True))
+        body = await _json(response)
+        if response.status_code != 200:
+            raise map_engine_response(response.status_code, body, response.headers.get(contract.HEADER_RETRY_AFTER))
+        if not isinstance(body, dict) or body.get("query_id") != request.query_id:
             raise GatewayError(502, contract.CODE_ENGINE_ERROR, "The RAG engine returned an unexpected response.")
         return body
 

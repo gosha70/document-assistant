@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 if TYPE_CHECKING:
     from ..models.source import Source
 
@@ -19,10 +21,12 @@ class SourcesEvent:
     Attributes:
         sources (list[Source]):
         type_ (Literal['sources']):
+        query_id (None | str | Unset):
     """
 
     sources: list[Source]
     type_: Literal["sources"]
+    query_id: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,6 +37,12 @@ class SourcesEvent:
 
         type_ = self.type_
 
+        query_id: None | str | Unset
+        if isinstance(self.query_id, Unset):
+            query_id = UNSET
+        else:
+            query_id = self.query_id
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -41,6 +51,8 @@ class SourcesEvent:
                 "type": type_,
             }
         )
+        if query_id is not UNSET:
+            field_dict["query_id"] = query_id
 
         return field_dict
 
@@ -60,9 +72,19 @@ class SourcesEvent:
         if type_ != "sources":
             raise ValueError(f"type must match const 'sources', got '{type_}'")
 
+        def _parse_query_id(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        query_id = _parse_query_id(d.pop("query_id", UNSET))
+
         sources_event = cls(
             sources=sources,
             type_=type_,
+            query_id=query_id,
         )
 
         sources_event.additional_properties = d
