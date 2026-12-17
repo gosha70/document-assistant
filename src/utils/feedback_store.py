@@ -273,6 +273,8 @@ class FeedbackStore:
         self._warner = _Warner(_WARN_INTERVAL_SECONDS)
         self._purge_lock = threading.Lock()
         self._last_purge = time.monotonic()
+        # A secure delete whose checkpoint was blocked: the next one retries it.
+        self._checkpoint_pending = False
         self._prepare_file()
         conn = self._connect()
         try:
@@ -598,48 +600,69 @@ class FeedbackStore:
             conn.close()
         return busy == 0 and log_frames == checkpointed
 
-    def delete_cases(self, case_ids: list[str]) -> "DeleteResult":
-        """Permanently delete cases.
+    def _secure_delete(self, delete: Callable[[sqlite3.Connection], int]) -> DeleteResult:
+        """Run ``delete`` in one transaction with ``secure_delete`` on, then checkpoint.
 
-        Runs with ``secure_delete`` (SQLite overwrites the deleted content instead of leaving it
-        in free pages) and then checkpoints and truncates the WAL, so the case's question and
-        excerpts do not survive in the database file or its write-ahead log. That last step
-        needs no other connection to be reading: ``checkpointed`` says whether it completed
-        (if not, the content can remain in the files until a later full checkpoint). A source
-        query left with no open case goes back to ``new`` so it can be promoted again.
+        ``secure_delete`` makes SQLite overwrite the deleted content instead of leaving it in
+        free pages (it costs extra writes, so only these delete paths turn it on). The
+        checkpoint then copies the write-ahead log into the database and truncates it, so the
+        content does not survive in the WAL either. That needs no other connection to be
+        reading: ``checkpointed`` says whether it completed, and a blocked checkpoint is
+        retried by the next secure delete even if that one deletes nothing.
+        """
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA secure_delete=ON")
+            with conn:
+                deleted = delete(conn)
+        finally:
+            conn.close()
+        if not deleted and not self._checkpoint_pending:
+            return DeleteResult(deleted=0, checkpointed=True)
+        checkpointed = self.checkpoint()
+        self._checkpoint_pending = not checkpointed
+        return DeleteResult(deleted=deleted, checkpointed=checkpointed)
+
+    def delete_cases(self, case_ids: list[str]) -> DeleteResult:
+        """Permanently delete cases (see ``_secure_delete``).
+
+        A source query left with no open case goes back to ``new`` so it can be promoted again.
+        The source query itself keeps its text: ``purge_query`` removes it.
         """
         if not case_ids:
             return DeleteResult(deleted=0, checkpointed=True)
 
         def delete(conn: sqlite3.Connection) -> int:
-            conn.execute("PRAGMA secure_delete=ON")
             deleted = 0
-            with conn:
-                for case_id in case_ids:
-                    row = conn.execute("SELECT query_id FROM eval_cases WHERE case_id = ?", (case_id,)).fetchone()
-                    if row is None:
-                        continue
-                    deleted += conn.execute("DELETE FROM eval_cases WHERE case_id = ?", (case_id,)).rowcount
-                    conn.execute(
-                        "UPDATE queries SET curation_status = ? WHERE query_id = ? AND curation_status = ? "
-                        "AND NOT EXISTS (SELECT 1 FROM eval_cases WHERE query_id = ? AND status != ?)",
-                        (CURATION_NEW, row["query_id"], CURATION_PROMOTED, row["query_id"], CASE_RETIRED),
-                    )
+            for case_id in case_ids:
+                row = conn.execute("SELECT query_id FROM eval_cases WHERE case_id = ?", (case_id,)).fetchone()
+                if row is None:
+                    continue
+                deleted += conn.execute("DELETE FROM eval_cases WHERE case_id = ?", (case_id,)).rowcount
+                conn.execute(
+                    "UPDATE queries SET curation_status = ? WHERE query_id = ? AND curation_status = ? "
+                    "AND NOT EXISTS (SELECT 1 FROM eval_cases WHERE query_id = ? AND status != ?)",
+                    (CURATION_NEW, row["query_id"], CURATION_PROMOTED, row["query_id"], CASE_RETIRED),
+                )
             return deleted
 
-        conn = self._connect()
-        try:
-            deleted = delete(conn)
-        finally:
-            conn.close()
-        return DeleteResult(deleted=deleted, checkpointed=self.checkpoint())
+        return self._secure_delete(delete)
+
+    def purge_query(self, query_id: str) -> DeleteResult:
+        """Permanently delete one captured query and its feedback (see ``_secure_delete``).
+
+        Eval cases promoted from it are separate copies and are kept (``delete_cases`` removes them).
+        """
+        return self._secure_delete(
+            lambda conn: conn.execute("DELETE FROM queries WHERE query_id = ?", (query_id,)).rowcount
+        )
 
     # ------------------------------------------------------------------ retention
 
-    def purge_older_than(self, days: int) -> int:
-        """Delete query and feedback rows older than ``days``; eval cases are kept. Returns rows deleted."""
+    def purge_older_than(self, days: int) -> DeleteResult:
+        """Securely delete query and feedback rows older than ``days``; eval cases are kept."""
         if days <= 0:
-            return 0
+            return DeleteResult(deleted=0, checkpointed=True)
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
         def purge(conn: sqlite3.Connection) -> int:
@@ -649,10 +672,15 @@ class FeedbackStore:
             )
             return conn.execute("DELETE FROM queries WHERE created_at < ?", (cutoff,)).rowcount
 
-        deleted = self._run(purge)
-        if deleted:
-            logger.info("feedback store: purged %d query rows older than %d days", deleted, days)
-        return deleted
+        result = self._secure_delete(purge)
+        if result.deleted:
+            logger.info("feedback store: purged %d query rows older than %d days", result.deleted, days)
+        if not result.checkpointed:
+            logger.warning(
+                "feedback store: another connection blocked the checkpoint after a purge; deleted text "
+                "may remain in the database files until the next retention pass"
+            )
+        return result
 
     def _maybe_schedule_purge(self) -> None:
         if self._retention_days <= 0:

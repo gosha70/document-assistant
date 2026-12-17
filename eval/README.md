@@ -57,7 +57,7 @@ into regression cases:
    original query. `retire` keeps the case in the store; `curate delete <case_id>` (or
    `delete --all-retired --yes`) removes the case's copy (exit 3 if the engine was reading the
    store: stop it and run `curate checkpoint`). Its source query keeps the same text until
-   retention removes it; see `datasets/README.md`.
+   retention removes it, or until `curate purge <query_id>` does; see `datasets/README.md`.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with
    unknown or mixed collection-embedding provenance unless you pass
    `--allow-unknown-provenance` / `--allow-mixed-provenance`.

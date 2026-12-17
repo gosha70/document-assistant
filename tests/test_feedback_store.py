@@ -305,7 +305,7 @@ def test_purge_deletes_old_queries_and_feedback_but_keeps_cases(make_store):
     store.insert_query(query("new"))
     store.set_feedback("old", "up", None)
     add_case(store, query_id="old")
-    assert store.purge_older_than(30) == 1
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=True)
     assert store.get_query("old") is None
     assert store.get_query("new") is not None
     assert store._run(lambda conn: conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]) == 0
@@ -315,7 +315,7 @@ def test_purge_deletes_old_queries_and_feedback_but_keeps_cases(make_store):
 def test_zero_retention_never_purges(make_store):
     store = make_store(retention_days=0)
     store.insert_query(query("old", created_at=old(4000)))
-    assert store.purge_older_than(0) == 0
+    assert store.purge_older_than(0) == fs.DeleteResult(deleted=0, checkpointed=True)
     store._last_purge = time.monotonic() - fs.PURGE_INTERVAL_SECONDS - 1
     store.insert_query(query("new"))
     assert store.wait_idle(WAIT)
@@ -334,6 +334,61 @@ def test_write_path_schedules_a_purge_at_most_once_per_interval(make_store, monk
     assert store.wait_idle(WAIT)
     assert calls == [30]
     assert store.get_query("old") is None
+
+
+def on_disk(store, marker) -> bool:
+    return any(marker.encode() in p.read_bytes() for p in store.path.parent.glob(store.path.name + "*"))
+
+
+def test_retention_leaves_no_copy_of_the_purged_text_in_the_files(make_store):
+    marker = "UNIQUE-MARKER-retention-91d0"
+    store = make_store()
+    store.insert_query(query("old", created_at=old(40), question=marker))
+    store.set_feedback("old", "down", marker + "-comment")
+    assert on_disk(store, marker)
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=True)
+    assert not on_disk(store, marker)
+
+
+def test_retention_blocked_by_a_reader_warns_and_the_next_pass_finishes_it(make_store, caplog):
+    marker = "UNIQUE-MARKER-retention-reader-5a2c"
+    store = make_store()
+    store._timeout = 0.2  # keep the busy wait short
+    store.insert_query(query("old", created_at=old(40), question=marker))
+    reader = sqlite3.connect(store.path)  # e.g. curate reading while the engine purges
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM queries").fetchone()
+    try:
+        with caplog.at_level("WARNING", logger=fs.logger.name):
+            assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=False)
+        assert "blocked the checkpoint" in caplog.text
+        assert store.get_query("old") is None
+        assert on_disk(store, marker)
+    finally:
+        reader.rollback()
+        reader.close()
+    # Nothing left to delete, but the pending checkpoint is retried.
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=0, checkpointed=True)
+    assert not on_disk(store, marker)
+    # And once done, a pass with nothing to delete does not checkpoint again.
+    store.checkpoint = lambda: pytest.fail("no checkpoint expected")
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=0, checkpointed=True)
+
+
+def test_purge_query_removes_the_query_and_its_feedback_but_keeps_cases(make_store):
+    marker = "UNIQUE-MARKER-purge-query-3e77"
+    store = make_store()
+    store.insert_query(query("q1", question=marker))
+    store.insert_query(query("q2"))
+    store.set_feedback("q1", "up", None)
+    add_case(store, query_id="q1")
+    assert store.purge_query("q1") == fs.DeleteResult(deleted=1, checkpointed=True)
+    assert store.get_query("q1") is None
+    assert store.get_query("q2") is not None
+    assert store._run(lambda conn: conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]) == 0
+    assert case(store)["status"] == CASE_ACTIVE
+    assert not on_disk(store, marker)
+    assert store.purge_query("nope") == fs.DeleteResult(deleted=0, checkpointed=True)
 
 
 # ----------------------------------------------------------------------
