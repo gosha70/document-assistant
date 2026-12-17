@@ -461,6 +461,24 @@ def cmd_delete(store: FeedbackStore, args: argparse.Namespace) -> None:
         "Earlier exports may still contain them: re-export or delete "
         + ", ".join(str(default_export_path(c)) for c in collections)
     )
+    for query_id in sorted({case["query_id"] for case in cases}):
+        if store.get_query(query_id) is not None:
+            print(
+                f"Source query {query_id} still holds the same question and excerpts until retention "
+                f"removes it: python -m eval.curate purge {query_id}"
+            )
+    if not result.checkpointed:
+        raise Incomplete(CONTENT_MAY_REMAIN)
+
+
+def cmd_purge(store: FeedbackStore, args: argparse.Namespace) -> None:
+    """Remove one captured query and its feedback for good, before retention would."""
+    require_query(store, args.query_id)
+    result = store.purge_query(args.query_id)
+    print(f"Purged query {args.query_id} and its feedback from the store.")
+    kept = [case["case_id"] for case in store.list_cases() if case["query_id"] == args.query_id]
+    if kept:
+        print(f"Eval cases promoted from it are kept ({', '.join(kept)}): `delete <case_id>` removes them.")
     if not result.checkpointed:
         raise Incomplete(CONTENT_MAY_REMAIN)
 
@@ -633,7 +651,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all-retired", action="store_true", help="every retired case")
     p.add_argument("--yes", action="store_true", help="confirm --all-retired")
 
-    sub.add_parser("checkpoint", help="flush the write-ahead log (after a delete that reported exit 3)")
+    p = sub.add_parser("purge", help="permanently remove a captured query and its feedback (before retention)")
+    p.add_argument("query_id")
+
+    sub.add_parser("checkpoint", help="flush the write-ahead log (after a delete or purge that reported exit 3)")
 
     p = sub.add_parser("export", help="write a collection's active cases as an eval dataset")
     p.add_argument("--collection", required=True)
@@ -653,6 +674,7 @@ COMMANDS = {
     "review": cmd_review,
     "retire": cmd_retire,
     "delete": cmd_delete,
+    "purge": cmd_purge,
     "checkpoint": cmd_checkpoint,
     "export": cmd_export,
 }
