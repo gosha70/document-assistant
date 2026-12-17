@@ -446,3 +446,81 @@ def build_dataset(
 def export_filename(collection: str) -> str:
     """``feedback-<collection>.json``, with characters unsafe in a file name replaced."""
     return f"feedback-{_UNSAFE_FILENAME_CHARS.sub('_', collection)}.json"
+
+
+# ----------------------------------------------------------------------------- judge (issue #153)
+
+
+@dataclass(frozen=True)
+class JudgePlan:
+    candidates: list[dict[str, Any]]
+    # Answered queries whose answer was not stored (feedback.store_answer: false).
+    without_answer: int
+
+
+@dataclass(frozen=True)
+class JudgeRun:
+    judged: int
+    unparsed: int
+    faithfulness_mean: Optional[float]
+    answer_relevancy_mean: Optional[float]
+
+
+def judge_plan(
+    store: FeedbackStore,
+    *,
+    since_days: Optional[int],
+    collection: Optional[str],
+    rejudge: bool,
+    limit: int,
+    cap: int,
+) -> JudgePlan:
+    """What a judge run would grade: newest answered queries first, at most ``limit`` (≤ ``cap``)."""
+    if limit < 1:
+        raise InvalidRequest("--limit must be at least 1")
+    if limit > cap:
+        raise InvalidRequest(f"--limit {limit} is over judge.max_per_run ({cap})")
+    since = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat() if since_days else None
+    return JudgePlan(
+        candidates=store.queries_to_judge(since=since, collection=collection, rejudge=rejudge, limit=limit),
+        without_answer=store.count_answered_without_answer(since=since, collection=collection),
+    )
+
+
+def judge_queries(
+    store: FeedbackStore,
+    llm: Any,
+    candidates: Sequence[dict[str, Any]],
+    *,
+    backend: Optional[str],
+    model: Optional[str],
+) -> JudgeRun:
+    """Grade each candidate with the judge rubric and store the scores; unparseable replies are counted."""
+    from src.rag.judge import judge_answer, judge_prompt_version
+
+    version = judge_prompt_version()
+    judged: list[Any] = []
+    unparsed = 0
+    for query in candidates:
+        excerpts = [source.get("excerpt") or "" for source in query["sources"]]
+        judgment = judge_answer(query["question"], query["answer"], [e for e in excerpts if e], llm)
+        if judgment is None:
+            unparsed += 1
+            continue
+        store.save_judgment(
+            query["query_id"],
+            {
+                "faithfulness": judgment.faithfulness,
+                "answer_relevancy": judgment.answer_relevancy,
+                "judge_backend": backend,
+                "judge_model": model,
+                "prompt_version": version,
+            },
+        )
+        judged.append(judgment)
+    return JudgeRun(
+        judged=len(judged),
+        unparsed=unparsed,
+        faithfulness_mean=sum(j.faithfulness for j in judged) / len(judged) if judged else None,
+        answer_relevancy_mean=sum(j.answer_relevancy for j in judged) / len(judged) if judged else None,
+    )

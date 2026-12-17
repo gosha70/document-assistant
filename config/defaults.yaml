@@ -164,6 +164,13 @@ feedback:
   curation_list_limit: 50
   curation_list_max: 500
 
+# LLM-as-judge (issue #153): runs only on demand, never on live requests. It uses the LLM
+# configured under `llm` (with a paid API, every grade is a billed call).
+judge:
+  # Most answers one run grades: `python -m eval.curate judge` (its --limit cannot exceed it)
+  # and `python -m eval.run_eval --include-generation` (samples generated and graded).
+  max_per_run: 50
+
 query_pipeline:
   decomposition_enabled: false
   hyde_enabled: false

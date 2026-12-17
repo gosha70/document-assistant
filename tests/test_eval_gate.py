@@ -292,3 +292,26 @@ def test_exported_dataset_runs_against_its_live_collection(exported, tmp_path, o
         tmp_path,
     )
     assert code == 1 and results["gate"] == GATE_FAIL
+
+
+def test_include_generation_generates_and_judges_with_the_configured_llm(exported, tmp_path, offline_models, monkeypatch):
+    """Issue #153: --include-generation fills results["generation"] from the judge, offline."""
+    from types import SimpleNamespace
+
+    prompts = []
+
+    class FakeLLM:
+        def invoke(self, prompt):
+            prompts.append(prompt)
+            if "Score two things" in prompt:
+                return SimpleNamespace(content='{"faithfulness": 5, "answer_relevancy": 4}')
+            return SimpleNamespace(content="alpha is the first letter")
+
+    monkeypatch.setattr(run_eval, "_create_llm", lambda settings: FakeLLM())
+    code, results = run_main(["--dataset", str(exported), "--include-generation"], tmp_path)
+    assert code == 0
+    generation = results["generation"]
+    assert (generation["faithfulness"], generation["answer_relevancy"]) == (1.0, 0.75)
+    assert generation["judged"] == generation["num_samples"] - generation["skipped_negative"] > 0
+    assert generation["unparsed"] == 0 and generation["judge_prompt_version"] == "1.0"
+    assert len(prompts) == 2 * generation["judged"]

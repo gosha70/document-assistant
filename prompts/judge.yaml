@@ -1,0 +1,31 @@
+name: judge
+description: Rubric for grading a captured or generated answer (eval.curate judge, eval.run_eval --include-generation)
+version: "1.0"
+
+input_variables:
+  - question
+  - answer
+  - sources
+templates:
+  generic: |
+    You are grading an answer produced by a document question-answering assistant. Judge only
+    what is written below; do not use outside knowledge.
+
+    Question: {question}
+
+    Answer: {answer}
+
+    Source excerpts the answer was given:
+    {sources}
+
+    Score two things on a scale of 1 to 5:
+    - "faithfulness": are the answer's claims supported by the source excerpts?
+      5 = every claim is supported; 3 = some claims are unsupported; 1 = mostly unsupported or contradicted.
+      An answer that correctly says the sources do not contain the answer is fully faithful.
+    - "answer_relevancy": does the answer address the question that was asked?
+      5 = directly and completely; 3 = partly or with much irrelevant material; 1 = does not address it.
+
+    Return ONLY a JSON object with integer values, with no other text:
+    {{"faithfulness": <1-5>, "answer_relevancy": <1-5>}}
+
+    JSON:
