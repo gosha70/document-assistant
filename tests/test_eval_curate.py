@@ -733,3 +733,12 @@ def test_purge_with_a_reader_open_warns_and_checkpoint_finishes_it(store, db, ca
         reader.close()
     assert run(db, "checkpoint") == 0
     assert not marker_on_disk(db, marker)
+
+
+
+def test_review_accept_or_retire_with_a_context_file_is_refused_before_reading_it(store, db, capsys, tmp_path):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    missing = str(tmp_path / "missing.txt")
+    assert "--accept and --retire are used alone" in refused(db, capsys, "review", case_id, "--retire", "--context-file", missing)

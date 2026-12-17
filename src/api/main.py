@@ -14,7 +14,7 @@ from src.api.errors import register_error_handlers
 from src.api.middleware.auth import AuthMiddleware
 from src.api.middleware.ratelimit import RateLimitMiddleware
 from src.api.middleware.telemetry import TelemetryMiddleware
-from src.api.routes import chat, feedback, ingest, status, admin, study
+from src.api.routes import chat, curation, feedback, ingest, status, admin, study
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +315,7 @@ def create_app() -> FastAPI:
     app.include_router(ingest.router)
     app.include_router(status.router)
     app.include_router(admin.router)
+    app.include_router(curation.router)
     app.include_router(study.router)
 
     @app.get("/health")
@@ -325,7 +326,9 @@ def create_app() -> FastAPI:
     def root():
         return RedirectResponse(url="/static/index.html")
 
-    # Serve the chat UI from /static
+    # Serve the chat UI from /static. Everything under static/ and app/assets/ is served without
+    # a token even when auth is on (src/api/middleware/auth.py, PUBLIC_PATH_PREFIXES): never put
+    # data, configuration or secrets there.
     _static_dir = os.path.join(os.path.dirname(__file__), "..", "..", "static")
     if os.path.isdir(_static_dir):
         app.mount("/static", StaticFiles(directory=_static_dir), name="static")

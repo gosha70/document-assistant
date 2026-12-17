@@ -275,3 +275,36 @@ class Flashcard(BaseModel):
 class FlashcardsResponse(BaseModel):
     cards: list[Flashcard]
     sources: list[SourceCitation]
+
+
+# --- Admin curation (issue #154): the same options as `python -m eval.curate` ---
+
+
+class CurationPromoteRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    # Cited sources to keep, numbered as in the query detail (e.g. "1,3"); like --sources.
+    sources: Optional[str] = None
+    # Correct passages as text; replace the cited sources (like --context-file).
+    passages: list[str] = []
+    distractors: bool = False
+    question: Optional[str] = None
+    type: Optional[str] = None
+    ground_truth: Optional[str] = None
+    note: Optional[str] = None
+
+
+class CurationRejectRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    note: Optional[str] = None
+
+
+class CurationReviewRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    accept: bool = False
+    retire: bool = False
+    # Frozen contexts to keep, numbered as in the case detail; like --sources.
+    sources: Optional[str] = None
+    passages: list[str] = []
+    distractors: bool = False
+    question: Optional[str] = None
+    note: Optional[str] = None

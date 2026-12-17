@@ -36,7 +36,9 @@ distractors is refused when the dataset is loaded.
 
 With `feedback.enabled: true` (`config/defaults.yaml`), the engine records each `/chat` and
 `/chat/stream` query and its outcome, and the chat UI lets users rate answers. To turn that
-into regression cases:
+into regression cases, use the steps below, or the **Curation** tab of the admin console
+(`/static/admin.html`), which runs the same rules through `/admin/curation/*` and needs auth
+with an admin token. Permanent `delete`, `purge` and `checkpoint` are CLI only.
 
 1. **Look at the signal**: `python -m eval.curate stats` (outcomes, thumbs-up rate,
    no-source, corrective-retrieval and verification-failure rates), then

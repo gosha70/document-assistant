@@ -348,6 +348,19 @@ Full interactive documentation at `/docs` (Swagger UI) or `/redoc`.
 | `GET` | `/admin/alerts` | Active alert conditions |
 | `GET` | `/admin/reports/summary` | Snapshot report history |
 | `POST` | `/admin/reports/generate` | Generate an on-demand snapshot |
+| `GET` | `/admin/curation/stats` | Quality signals of captured queries (`?since_days=&collection=`) |
+| `GET` | `/admin/curation/queries` | Captured queries, newest first (`?rating=&outcome=&status=&collection=&limit=`) |
+| `GET` | `/admin/curation/queries/{id}` | One query with numbered sources and its open case |
+| `POST` | `/admin/curation/queries/{id}/promote` | Freeze a query into an eval case |
+| `POST` | `/admin/curation/queries/{id}/reject` | Mark a query as not useful for evaluation |
+| `GET` | `/admin/curation/cases` | Eval cases (`?status=&collection=`) |
+| `GET` | `/admin/curation/cases/{id}` | One case with numbered frozen contexts |
+| `POST` | `/admin/curation/cases/{id}/review` | Accept, retire or relabel a case |
+| `GET` | `/admin/curation/export?collection=` | Download a collection's active cases as an eval dataset |
+
+The `/admin/curation/*` routes return captured user questions and answers. They need
+`feedback.enabled: true`, and they refuse (403) unless `auth.enabled: true` with an
+`admin_token`, even though other admin routes are open when auth is off.
 
 ### Chat Request / Response
 
@@ -476,7 +489,9 @@ curl -H "Authorization: Bearer <user_token>" http://localhost:8000/chat ...
 curl -H "Authorization: Bearer <admin_token>" http://localhost:8000/admin/collections
 ```
 
-- `/health`, `/status`, `/docs`, `/openapi.json`, `/redoc` — always public
+- `/health`, `/ready`, `/status`, `/docs`, `/openapi.json`, `/redoc` — always public
+- `/static/*`, `/assets/*` (the chat UI and admin console pages) — always public; the pages send
+  the token on each API call, set in their settings
 - `/chat`, `/ingest`, `/study/*` — require `user_token` or `admin_token`
 - `/admin/*` — require `admin_token` only
 
@@ -500,6 +515,7 @@ Access at `http://127.0.0.1:8000/static/admin.html`.
 | **Jobs** | Monitor background jobs · Retry failed · Cancel running |
 | **Metrics** | Live request/error/LLM call counts · Memory and CPU · Active alerts |
 | **Reports** | Hourly snapshots · On-demand report generation |
+| **Curation** | Quality signals · Captured queries · Promote / reject · Review queue · Export a collection's eval dataset (download). Needs auth with an admin token and `feedback.enabled`; same rules as `python -m eval.curate` |
 
 ---
 
@@ -531,7 +547,7 @@ poetry run pytest tests/e2e/ -v --tb=short
 src/
 ├── api/
 │   ├── main.py               # App factory, middleware, lifespan
-│   ├── routes/               # chat, ingest, admin, study, status
+│   ├── routes/               # chat, ingest, admin, curation, feedback, study, status
 │   ├── middleware/           # auth, ratelimit, telemetry, upload validation
 │   ├── schemas.py            # Pydantic request/response models
 │   └── deps.py               # Singleton dependency wiring

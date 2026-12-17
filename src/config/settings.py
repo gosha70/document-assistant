@@ -163,6 +163,8 @@ class FeedbackSettings(BaseModel):
     db_timeout_seconds: float = Field(gt=0)
     writer_queue_size: int = Field(ge=1)
     writer_shutdown_grace_seconds: float = Field(ge=0)
+    curation_list_limit: int = Field(ge=1)
+    curation_list_max: int = Field(ge=1)
 
 
 class AppSettings(BaseModel):
