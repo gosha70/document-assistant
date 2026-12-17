@@ -566,10 +566,11 @@ class FeedbackStore:
         return self._run(read)
 
     def list_cases(
-        self, *, status: Optional[str] = None, collection: Optional[str] = None
+        self, *, status: Optional[str] = None, collection: Optional[str] = None, limit: Optional[int] = None
     ) -> list[dict[str, Any]]:
-        """Cases ordered by review time, oldest first."""
-        clauses, params = [], []
+        """Cases ordered by review time, oldest first; at most ``limit`` when given."""
+        clauses: list[str] = []
+        params: list[Any] = []
         if status is not None:
             clauses.append("status = ?")
             params.append(status)
@@ -578,6 +579,9 @@ class FeedbackStore:
             params.append(collection)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM eval_cases {where} ORDER BY reviewed_at, case_id"  # nosec B608 - fixed clauses
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
         return self._run(lambda conn: [self._case_from_row(r) for r in conn.execute(sql, params)])
 
     def promote(self, case: dict[str, Any]) -> None:
@@ -598,17 +602,26 @@ class FeedbackStore:
 
         self._run(write)
 
-    def update_case(self, case_id: str, fields: dict[str, Any]) -> None:
-        unknown = set(fields) - set(_CASE_COLUMNS) - {"case_id"}
-        if unknown or "case_id" in fields:
-            raise ValueError(f"not updatable case columns: {sorted(unknown | ({'case_id'} & set(fields)))}")
+    def update_case(self, case_id: str, fields: dict[str, Any], *, expect: Optional[dict[str, Any]] = None) -> bool:
+        """Update a case; with ``expect``, only while those columns still hold those values.
+
+        Returns whether a row changed. ``expect`` guards a read-then-write against a rating that
+        arrives in between (``set_feedback`` moves the case to ``needs_review``).
+        """
+        expect = expect or {}
+        named = set(fields) | set(expect)
+        unknown = named - set(_CASE_COLUMNS) - {"case_id"}
+        if unknown or "case_id" in named:
+            raise ValueError(f"not updatable case columns: {sorted(unknown | ({'case_id'} & named))}")
         values = {k: (json.dumps(v) if k in _CASE_JSON_COLUMNS else v) for k, v in fields.items()}
         if "history_used" in values:
             values["history_used"] = int(bool(values["history_used"]))
         assignments = ", ".join(f"{column} = :{column}" for column in sorted(values))
+        guards = "".join(f" AND {column} IS :expect_{column}" for column in sorted(expect))
+        params = {**values, **{f"expect_{k}": v for k, v in expect.items()}, "case_id": case_id}
         # Column names are checked against _CASE_COLUMNS above; every value is a bound parameter.
-        sql = f"UPDATE eval_cases SET {assignments} WHERE case_id = :case_id"  # nosec B608
-        self._run(lambda conn: conn.execute(sql, {**values, "case_id": case_id}))
+        sql = f"UPDATE eval_cases SET {assignments} WHERE case_id = :case_id{guards}"  # nosec B608
+        return self._run(lambda conn: conn.execute(sql, params).rowcount) > 0
 
     def checkpoint(self) -> bool:
         """Copy the write-ahead log into the database and truncate it; True when fully done.
