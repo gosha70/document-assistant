@@ -143,8 +143,8 @@ feedback:
   # default resolves to /app/data, which the non-root user cannot create: point it at a
   # writable volume (otherwise chat keeps working and nothing is captured).
   db_path: "data/feedback.sqlite3"
-  # Query and feedback rows older than this are deleted (0 = keep forever). Curated eval
-  # cases are never deleted by retention.
+  # Query and feedback rows older than this are deleted, with their content overwritten
+  # (0 = keep forever). Curated eval cases are never deleted by retention.
   retention_days: 30
   store_answer: true
   store_history: true

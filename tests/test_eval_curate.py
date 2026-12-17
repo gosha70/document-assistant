@@ -287,7 +287,7 @@ def test_review_relabels_from_the_snapshot_after_the_query_is_purged(store, db, 
     run(db, "promote", "q1")
     store.set_feedback("q1", "down", "wrong")
     case_id = only_case(store)["case_id"]
-    assert store.purge_older_than(30) == 1
+    assert store.purge_older_than(30).deleted == 1
     assert store.get_query("q1") is None
     correct = tmp_path / "correct.txt"
     correct.write_text("the correct passage")
@@ -669,4 +669,67 @@ def test_delete_with_a_reader_open_warns_and_checkpoint_finishes_it(store, db, c
 
     assert run(db, "checkpoint") == 0
     assert "Checkpoint complete" in capsys.readouterr().out
+    assert not marker_on_disk(db, marker)
+
+
+# ----------------------------------------------------------------------------- purge (issue #159)
+
+
+def test_purge_removes_a_query_and_its_text_from_the_files(store, db, capsys):
+    marker = "UNIQUE-MARKER-purge-cli-8c41"
+    add_query(store, "q1", rating="down", excerpts=(marker,))
+    capsys.readouterr()
+    assert run(db, "purge", "q1") == 0
+    out = capsys.readouterr().out
+    assert "Purged query q1 and its feedback from the store." in out
+    assert "Eval cases promoted from it are kept" not in out
+    assert store.get_query("q1") is None
+    assert not marker_on_disk(db, marker)
+
+
+def test_purge_keeps_cases_promoted_from_the_query(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    run(db, "promote", "q1")
+    case_id = only_case(store)["case_id"]
+    capsys.readouterr()
+    assert run(db, "purge", "q1") == 0
+    assert f"Eval cases promoted from it are kept ({case_id})" in capsys.readouterr().out
+    assert store.get_case(case_id)["status"] == "active"
+
+
+def test_purge_unknown_query_is_refused(db, capsys):
+    assert "unknown query" in refused(db, capsys, "purge", "nope")
+
+
+def test_delete_points_to_purge_only_while_the_source_query_exists(store, db, capsys):
+    add_query(store, "q1", rating="up")
+    add_query(store, "q2", rating="up")
+    run(db, "promote", "q1")
+    run(db, "promote", "q2")
+    cases = {c["query_id"]: c["case_id"] for c in store.list_cases()}
+    run(db, "purge", "q2")
+    capsys.readouterr()
+    assert run(db, "delete", cases["q1"]) == 0
+    assert "python -m eval.curate purge q1" in capsys.readouterr().out
+    assert run(db, "delete", cases["q2"]) == 0
+    assert "eval.curate purge" not in capsys.readouterr().out
+
+
+def test_purge_with_a_reader_open_warns_and_checkpoint_finishes_it(store, db, capsys, short_db_timeout):
+    marker = "UNIQUE-MARKER-purge-reader-2f90"
+    add_query(store, "q1", rating="up", excerpts=(marker,))
+    capsys.readouterr()
+    reader = sqlite3.connect(db)  # e.g. the engine with capture on
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM queries").fetchone()
+    try:
+        assert run(db, "purge", "q1") == curate.EXIT_CONTENT_MAY_REMAIN
+        captured = capsys.readouterr()
+        assert "Purged query q1" in captured.out
+        assert "may remain in the database files" in captured.err and "eval.curate checkpoint" in captured.err
+        assert marker_on_disk(db, marker)
+    finally:
+        reader.rollback()
+        reader.close()
+    assert run(db, "checkpoint") == 0
     assert not marker_on_disk(db, marker)
