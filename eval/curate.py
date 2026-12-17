@@ -27,26 +27,27 @@ import os
 import re
 import sqlite3
 import sys
-import uuid
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from src.config.settings import get_settings
+from src.utils import curation
+from src.utils.curation import (
+    DEFAULT_CASE_TYPE,
+    OUTCOMES,
+    RATING_DOWN,
+    RATING_UP,
+    RATINGS,
+    Refusal,
+    build_dataset,
+    require_case,
+    require_query,
+)
 from src.utils.feedback_store import (
-    CASE_ACTIVE,
-    CASE_NEEDS_REVIEW,
     CASE_RETIRED,
     CASE_STATUSES,
-    CURATION_REJECTED,
     CURATION_STATUSES,
-    OUTCOME_ANSWERED,
-    OUTCOME_ERROR,
-    OUTCOME_INCOMPLETE,
-    OUTCOME_NO_SOURCE,
     FeedbackStore,
-    utc_now,
 )
 
 _EVAL_DIR = Path(__file__).resolve().parent
@@ -63,17 +64,6 @@ CONTENT_MAY_REMAIN = (
     "`python -m eval.curate checkpoint`"
 )
 
-RATING_UP = "up"
-RATING_DOWN = "down"
-RATINGS = (RATING_UP, RATING_DOWN)
-OUTCOMES = (OUTCOME_ANSWERED, OUTCOME_NO_SOURCE, OUTCOME_ERROR, OUTCOME_INCOMPLETE)
-
-DEFAULT_CASE_TYPE = "factual"
-NEGATIVE_CASE_TYPE = "negative"
-SAMPLE_ORIGIN = "feedback"
-DATASET_VERSION = "1.0.0"
-PROVENANCE_OBSERVED = "observed"
-
 EXPORT_FILE_MODE = 0o600
 SQLITE_HEADER = b"SQLite format 3\x00"
 
@@ -81,51 +71,8 @@ DEFAULT_LIST_LIMIT = 50
 QUESTION_PREVIEW_CHARS = 70
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
 
-DOWN_NEEDS_DECISION = (
-    "this query was rated down: pass --context-file (the correct passage) or --distractors "
-    "(the cited passages do not answer it)"
-)
-
-
-UP_ON_NEGATIVE = (
-    "the new rating is up on a negative case: relabel it (--context-file with the passages that answer it) "
-    "or --retire"
-)
-
-
-class Refusal(Exception):
-    """A curation step that the rules do not allow; the message says why."""
-
-
 class Incomplete(Exception):
     """The step took effect, but not completely; the message says what remains."""
-
-
-@dataclass(frozen=True)
-class Label:
-    type: str
-    contexts: list[str]
-
-
-# ----------------------------------------------------------------------------- labelling rules
-
-
-def select(items: Sequence[str], spec: Optional[str]) -> list[str]:
-    """``spec`` is a 1-based list like ``"1,3"``; ``None`` selects everything."""
-    if spec is None:
-        return list(items)
-    try:
-        indices = [int(part) for part in spec.split(",") if part.strip()]
-    except ValueError as e:
-        raise Refusal(f"--sources takes numbers like 1,3 (got {spec!r})") from e
-    if not indices:
-        raise Refusal("--sources selects nothing")
-    if len(set(indices)) != len(indices):
-        raise Refusal(f"--sources repeats a number ({spec})")
-    out_of_range = [i for i in indices if not 1 <= i <= len(items)]
-    if out_of_range:
-        raise Refusal(f"--sources {out_of_range} out of range: there are {len(items)} to choose from")
-    return [items[i - 1] for i in indices]
 
 
 def read_context_files(paths: Sequence[str]) -> list[str]:
@@ -139,77 +86,6 @@ def read_context_files(paths: Sequence[str]) -> list[str]:
             raise Refusal(f"--context-file {path} is empty")
         contexts.append(text)
     return contexts
-
-
-def select_cited(cited: Sequence[str], spec: Optional[str]) -> list[str]:
-    """``cited`` holds every source's excerpt in ``show`` order ("" when a source has none).
-
-    ``--sources`` numbers match ``show``; picking a source without an excerpt is refused.
-    Without ``--sources``, every non-empty excerpt is kept.
-    """
-    if spec is None:
-        return [text for text in cited if text]
-    chosen = select(cited, spec)
-    numbers = [part.strip() for part in spec.split(",") if part.strip()]  # as select() parses them
-    empty = [n for n, text in zip(numbers, chosen) if not text]
-    if empty:
-        raise Refusal(f"source {', '.join(empty)} has no excerpt to use")
-    return chosen
-
-
-def label_promotion(
-    *,
-    rating: Optional[str],
-    outcome: str,
-    cited: Sequence[str],
-    sources: Optional[str],
-    context_files: Sequence[str],
-    distractors: bool,
-    case_type: Optional[str],
-) -> Label:
-    """Spec R7.2: what a query may be promoted as, given its rating and outcome.
-
-    ``cited`` lists every source's excerpt in ``show`` order, "" for a source without one.
-    """
-    has_cited = any(cited)
-    if context_files and (distractors or sources is not None):
-        raise Refusal("--context-file replaces the cited passages: do not combine it with --sources or --distractors")
-    if distractors:
-        if case_type not in (None, NEGATIVE_CASE_TYPE):
-            raise Refusal(f"--distractors makes a {NEGATIVE_CASE_TYPE} case; --type {case_type} conflicts")
-        if outcome != OUTCOME_ANSWERED or not has_cited:
-            raise Refusal(f"--distractors needs cited passages to avoid; this {outcome} query has none")
-        return Label(NEGATIVE_CASE_TYPE, select_cited(cited, sources))
-    if case_type == NEGATIVE_CASE_TYPE:
-        raise Refusal(f"a {NEGATIVE_CASE_TYPE} case is made with --distractors")
-    if context_files:
-        return Label(case_type or DEFAULT_CASE_TYPE, list(context_files))
-    if outcome != OUTCOME_ANSWERED or not has_cited:
-        raise Refusal(f"this {outcome} query has no cited passages to use: pass --context-file")
-    if rating == RATING_DOWN:
-        raise Refusal(DOWN_NEEDS_DECISION)
-    return Label(case_type or DEFAULT_CASE_TYPE, select_cited(cited, sources))
-
-
-def label_review(
-    case: dict[str, Any],
-    *,
-    sources: Optional[str],
-    context_files: Sequence[str],
-    distractors: bool,
-) -> Label:
-    """Relabel a frozen case from its own snapshot (the source query may be gone)."""
-    if context_files and (distractors or sources is not None):
-        raise Refusal("--context-file replaces the frozen contexts: do not combine it with --sources or --distractors")
-    frozen = case["contexts"]
-    if context_files:
-        case_type = case["type"] if case["type"] != NEGATIVE_CASE_TYPE else DEFAULT_CASE_TYPE
-        return Label(case_type, list(context_files))
-    if distractors:
-        if not frozen:
-            raise Refusal("--distractors needs at least one frozen context")
-        return Label(NEGATIVE_CASE_TYPE, select(frozen, sources))
-    return Label(case["type"], select(frozen, sources))
 
 
 # ----------------------------------------------------------------------------- store access
@@ -232,20 +108,6 @@ def open_store(db: Optional[str]) -> FeedbackStore:
         raise Refusal(f"cannot open the feedback store at {path}: {e}") from e
 
 
-def require_query(store: FeedbackStore, query_id: str) -> dict[str, Any]:
-    query = store.get_query(query_id)
-    if query is None:
-        raise Refusal(f"unknown query {query_id} (never captured, or purged by retention)")
-    return query
-
-
-def require_case(store: FeedbackStore, case_id: str) -> dict[str, Any]:
-    case = store.get_case(case_id)
-    if case is None:
-        raise Refusal(f"unknown case {case_id}")
-    return case
-
-
 def preview(text: Optional[str]) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= QUESTION_PREVIEW_CHARS else text[: QUESTION_PREVIEW_CHARS - 1] + "…"
@@ -259,8 +121,7 @@ def rate(part: int, whole: int) -> str:
 
 
 def cmd_stats(store: FeedbackStore, args: argparse.Namespace) -> None:
-    since = (datetime.now(timezone.utc) - timedelta(days=args.since)).isoformat() if args.since else None
-    s = store.stats(since=since, collection=args.collection)
+    s = curation.stats(store, since_days=args.since, collection=args.collection)
     outcomes, ratings, cases = s["outcomes"], s["ratings"], s["cases"]
     total = sum(outcomes.values())
     rated = sum(ratings.values())
@@ -298,66 +159,27 @@ def cmd_list(store: FeedbackStore, args: argparse.Namespace) -> None:
 
 
 def cmd_show(store: FeedbackStore, args: argparse.Namespace) -> None:
-    if args.case:
-        case = require_case(store, args.id)
-        case["contexts"] = [{"n": i, "text": text} for i, text in enumerate(case["contexts"], 1)]
-        print(json.dumps(case, indent=2, ensure_ascii=False))
-        return
-    query = require_query(store, args.id)
-    query["sources"] = [{"n": i, **source} for i, source in enumerate(query["sources"], 1)]
-    open_case = store.open_case_for(args.id)
-    query["open_case"] = {"case_id": open_case["case_id"], "status": open_case["status"]} if open_case else None
-    print(json.dumps(query, indent=2, ensure_ascii=False))
+    detail = curation.case_detail(store, args.id) if args.case else curation.query_detail(store, args.id)
+    print(json.dumps(detail, indent=2, ensure_ascii=False))
 
 
 def cmd_promote(store: FeedbackStore, args: argparse.Namespace) -> None:
-    query = require_query(store, args.query_id)
-    existing = store.open_case_for(args.query_id)
-    if existing is not None:
-        raise Refusal(
-            f"query already has case {existing['case_id']} ({existing['status']}): use review {existing['case_id']}"
-        )
-    if query["history_used"] and not args.question:
-        raise Refusal("this query was asked with chat history: pass --question with a self-contained rewrite")
-    rating = (query["feedback"] or {}).get("rating")
-    cited = [source.get("excerpt") or "" for source in query["sources"]]
-    label = label_promotion(
-        rating=rating,
-        outcome=query["outcome"],
-        cited=cited,
+    case_id, label = curation.promote(
+        store,
+        args.query_id,
         sources=args.sources,
-        context_files=read_context_files(args.context_file),
+        passages=read_context_files(args.context_file),
         distractors=args.distractors,
+        question=args.question,
         case_type=args.type,
-    )
-    case_id = uuid.uuid4().hex
-    store.promote(
-        {
-            "case_id": case_id,
-            "query_id": args.query_id,
-            "collection_name": query["collection_name"],
-            "question": args.question or query["question"],
-            "original_question": query["question"],
-            "history_used": query["history_used"],
-            "type": label.type,
-            "contexts": label.contexts,
-            "ground_truth": args.ground_truth,
-            "rating_at_review": rating,
-            "provenance": query["provenance"],
-            "status": CASE_ACTIVE,
-            "reviewed_at": utc_now(),
-            "note": args.note,
-        }
+        ground_truth=args.ground_truth,
+        note=args.note,
     )
     print(f"Promoted {args.query_id} as case {case_id}: {label.type}, {len(label.contexts)} context(s)")
 
 
 def cmd_reject(store: FeedbackStore, args: argparse.Namespace) -> None:
-    require_query(store, args.query_id)
-    existing = store.open_case_for(args.query_id)
-    if existing is not None:
-        raise Refusal(f"query has case {existing['case_id']}: use retire {existing['case_id']}")
-    store.set_curation_status(args.query_id, CURATION_REJECTED, args.note)
+    curation.reject(store, args.query_id, args.note)
     print(f"Rejected {args.query_id}")
 
 
@@ -375,69 +197,22 @@ def cmd_cases(store: FeedbackStore, args: argparse.Namespace) -> None:
 
 
 def cmd_review(store: FeedbackStore, args: argparse.Namespace) -> None:
-    case = require_case(store, args.case_id)
-    if case["status"] == CASE_RETIRED:
-        raise Refusal("this case is retired: promote its query again to make a new case")
-    relabel = args.sources is not None or bool(args.context_file) or args.distractors or args.question is not None
-    if args.accept or args.retire:
-        if relabel or (args.accept and args.retire):
-            raise Refusal("--accept and --retire are used alone")
-        if args.retire:
-            store.update_case(args.case_id, {"status": CASE_RETIRED, "note": keep_note(case, args.note)})
-            print(f"Retired case {args.case_id}")
-            return
-        if case["status"] != CASE_NEEDS_REVIEW:
-            raise Refusal("--accept applies to a case in needs_review; this one is active")
-        if case["pending_rating"] == RATING_DOWN and case["type"] != NEGATIVE_CASE_TYPE:
-            raise Refusal(
-                "the new rating is down on a positive case: relabel it (--context-file or --distractors) or --retire"
-            )
-        if case["pending_rating"] == RATING_UP and case["type"] == NEGATIVE_CASE_TYPE:
-            raise Refusal(UP_ON_NEGATIVE)
-        fields = {"rating_at_review": case["pending_rating"]}
-    else:
-        if not relabel:
-            raise Refusal("nothing to do: pass --accept, --retire, --question or a relabel option")
-        effective_rating = case["pending_rating"] if case["status"] == CASE_NEEDS_REVIEW else case["rating_at_review"]
-        context_files = read_context_files(args.context_file)
-        label = label_review(case, sources=args.sources, context_files=context_files, distractors=args.distractors)
-        # A new down vote on a positive case needs the curator's decision (R7.2); an active case
-        # was already reviewed under that rule, so rewording or narrowing it is fine.
-        unreviewed_down = case["status"] == CASE_NEEDS_REVIEW and case["pending_rating"] == RATING_DOWN
-        if unreviewed_down and label.type != NEGATIVE_CASE_TYPE and not context_files:
-            raise Refusal(DOWN_NEEDS_DECISION)
-        # Mirror of --accept: a new thumbs-up says the cited passages did answer it, so the case
-        # cannot stay negative; only --context-file (a positive relabel) or --retire resolves it.
-        unreviewed_up = case["status"] == CASE_NEEDS_REVIEW and case["pending_rating"] == RATING_UP
-        if unreviewed_up and label.type == NEGATIVE_CASE_TYPE:
-            raise Refusal(UP_ON_NEGATIVE)
-        fields = {"type": label.type, "contexts": label.contexts, "rating_at_review": effective_rating}
-        if args.question is not None:
-            fields["question"] = args.question
-    store.update_case(
+    status = curation.review(
+        store,
         args.case_id,
-        {
-            **fields,
-            "status": CASE_ACTIVE,
-            "pending_rating": None,
-            "pending_comment": None,
-            "reviewed_at": utc_now(),
-            "note": keep_note(case, args.note),
-        },
+        accept=args.accept,
+        retire=args.retire,
+        sources=args.sources,
+        passages=read_context_files(args.context_file),
+        distractors=args.distractors,
+        question=args.question,
+        note=args.note,
     )
-    print(f"Reviewed case {args.case_id}: active")
-
-
-def keep_note(case: dict[str, Any], note: Optional[str]) -> Optional[str]:
-    """A new note replaces the old one; no ``--note`` keeps it."""
-    return note if note is not None else case["note"]
+    print(f"Retired case {args.case_id}" if status == CASE_RETIRED else f"Reviewed case {args.case_id}: active")
 
 
 def cmd_retire(store: FeedbackStore, args: argparse.Namespace) -> None:
-    case = require_case(store, args.case_id)
-    if case["status"] == CASE_RETIRED:
-        raise Refusal("this case is already retired")
-    store.update_case(args.case_id, {"status": CASE_RETIRED, "note": keep_note(case, args.note)})
+    curation.retire(store, args.case_id, args.note)
     print(f"Retired case {args.case_id}")
 
 
@@ -488,64 +263,6 @@ def cmd_checkpoint(store: FeedbackStore, args: argparse.Namespace) -> None:
     if not store.checkpoint():
         raise Incomplete("another connection is still reading the store: stop the engine and run this again")
     print("Checkpoint complete: the write-ahead log is empty.")
-
-
-def _embedding_key(case: dict[str, Any]) -> Optional[tuple]:
-    observation = (case["provenance"] or {}).get("collection_embedding") or {}
-    if observation.get("status") != PROVENANCE_OBSERVED or not observation.get("value"):
-        return None
-    value = observation["value"]
-    return (value.get("model_name"), value.get("type"), value.get("embedding_strategy"))
-
-
-def build_dataset(
-    cases: list[dict[str, Any]], collection: str, *, allow_unknown: bool, allow_mixed: bool
-) -> dict[str, Any]:
-    """Spec R7.4: the active cases of one collection in the baseline dataset schema."""
-    active = [case for case in cases if case["status"] == CASE_ACTIVE]
-    skipped = sum(1 for case in cases if case["status"] == CASE_NEEDS_REVIEW)
-    if not active:
-        raise Refusal(f"no active cases for collection {collection} ({skipped} awaiting review)")
-    keys = [_embedding_key(case) for case in active]
-    unknown = sum(1 for key in keys if key is None)
-    if unknown and not allow_unknown:
-        raise Refusal(
-            f"{unknown} case(s) have unknown collection embedding provenance: "
-            "pass --allow-unknown-provenance to export them anyway"
-        )
-    observed = sorted({key for key in keys if key is not None}, key=lambda k: tuple(str(part) for part in k))
-    if len(observed) > 1 and not allow_mixed:
-        raise Refusal(
-            f"cases were captured against {len(observed)} different collection embeddings: "
-            "pass --allow-mixed-provenance to export them together"
-        )
-    return {
-        "version": DATASET_VERSION,
-        "description": f"Reviewed feedback cases for collection {collection} (eval.curate export).",
-        "metadata": {
-            "collection": collection,
-            "exported_at": utc_now(),
-            "case_count": len(active),
-            "collection_embedding": [{"model_name": m, "type": t, "embedding_strategy": s} for m, t, s in observed],
-            "unknown_provenance_count": unknown,
-            "mixed_provenance": len(observed) > 1,
-            "skipped_needs_review": skipped,
-        },
-        "samples": [
-            {
-                "question": case["question"],
-                "ground_truth": case["ground_truth"],
-                "contexts": case["contexts"],
-                "type": case["type"],
-                "origin": SAMPLE_ORIGIN,
-                "case_id": case["case_id"],
-                "query_id": case["query_id"],
-                "collection_name": case["collection_name"],
-                "rating_at_review": case["rating_at_review"],
-            }
-            for case in active
-        ],
-    }
 
 
 def default_export_path(collection: str) -> Path:
