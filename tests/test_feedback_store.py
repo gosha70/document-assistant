@@ -305,7 +305,7 @@ def test_purge_deletes_old_queries_and_feedback_but_keeps_cases(make_store):
     store.insert_query(query("new"))
     store.set_feedback("old", "up", None)
     add_case(store, query_id="old")
-    assert store.purge_older_than(30) == 1
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=True)
     assert store.get_query("old") is None
     assert store.get_query("new") is not None
     assert store._run(lambda conn: conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]) == 0
@@ -315,7 +315,7 @@ def test_purge_deletes_old_queries_and_feedback_but_keeps_cases(make_store):
 def test_zero_retention_never_purges(make_store):
     store = make_store(retention_days=0)
     store.insert_query(query("old", created_at=old(4000)))
-    assert store.purge_older_than(0) == 0
+    assert store.purge_older_than(0) == fs.DeleteResult(deleted=0, checkpointed=True)
     store._last_purge = time.monotonic() - fs.PURGE_INTERVAL_SECONDS - 1
     store.insert_query(query("new"))
     assert store.wait_idle(WAIT)
@@ -334,6 +334,171 @@ def test_write_path_schedules_a_purge_at_most_once_per_interval(make_store, monk
     assert store.wait_idle(WAIT)
     assert calls == [30]
     assert store.get_query("old") is None
+
+
+def on_disk(store, marker) -> bool:
+    return any(marker.encode() in p.read_bytes() for p in store.path.parent.glob(store.path.name + "*"))
+
+
+def test_retention_leaves_no_copy_of_the_purged_text_in_the_files(make_store):
+    marker = "UNIQUE-MARKER-retention-91d0"
+    store = make_store()
+    store.insert_query(query("old", created_at=old(40), question=marker))
+    store.set_feedback("old", "down", marker + "-comment")
+    assert on_disk(store, marker)
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=True)
+    assert not on_disk(store, marker)
+
+
+def test_retention_blocked_by_a_reader_warns_and_the_next_pass_finishes_it(make_store, caplog):
+    marker = "UNIQUE-MARKER-retention-reader-5a2c"
+    store = make_store()
+    store._timeout = 0.2  # keep the busy wait short
+    store.insert_query(query("old", created_at=old(40), question=marker))
+    reader = sqlite3.connect(store.path)  # e.g. curate reading while the engine purges
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM queries").fetchone()
+    try:
+        with caplog.at_level("WARNING", logger=fs.logger.name):
+            assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=False)
+        assert "blocked the checkpoint" in caplog.text
+        assert store.get_query("old") is None
+        assert on_disk(store, marker)
+    finally:
+        reader.rollback()
+        reader.close()
+    # Nothing left to delete, but the pass still checkpoints and finishes the earlier one.
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=0, checkpointed=True)
+    assert not on_disk(store, marker)
+
+
+def test_a_blocked_retention_checkpoint_is_finished_after_a_restart(make_store, tmp_path):
+    """Review of PR #161: the recovery must not live only in the store object's memory."""
+    marker = "UNIQUE-MARKER-retention-restart-77b3"
+    path = tmp_path / "db" / "feedback.sqlite3"
+    store = make_store(path=path)
+    store._timeout = 0.2
+    store.insert_query(query("old", created_at=old(40), question=marker))
+    reader = sqlite3.connect(path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM queries").fetchone()
+    assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=False)
+    store.close(grace=WAIT)
+    reader.rollback()  # the reader's transaction ends, its connection stays open
+
+    restarted = make_store(path=path)  # e.g. the engine restarting runs retention at startup
+    assert restarted.purge_older_than(30) == fs.DeleteResult(deleted=0, checkpointed=True)
+    assert not on_disk(restarted, marker)
+    reader.close()
+
+
+def finalize_grown(store, query_id):
+    """Finalization fills the answer: the row grows and SQLite moves it, freeing the old copy."""
+    store.enqueue_finalize(
+        query_id, {"answer": "x" * 700, "outcome": OUTCOME_ANSWERED, "finalized_at": fs.utc_now()}
+    )
+    assert store.wait_idle(WAIT)
+
+
+@pytest.mark.parametrize("remove", ["purge_query", "retention"])
+def test_no_earlier_copy_of_a_finalized_row_survives_its_removal(make_store, remove):
+    """Review of PR #161: pending -> finalized -> purged, between live neighbouring rows."""
+    marker = f"UNIQUE-MARKER-moved-row-{remove}"
+    store = make_store()
+    store.insert_query(query("before"))
+    store.insert_query(query("target", created_at=old(40), question=marker))
+    store.insert_query(query("after"))
+    finalize_grown(store, "target")
+    if remove == "purge_query":
+        assert store.purge_query("target") == fs.DeleteResult(deleted=1, checkpointed=True)
+    else:
+        assert store.purge_older_than(30) == fs.DeleteResult(deleted=1, checkpointed=True)
+    assert store.get_query("before") is not None and store.get_query("after") is not None
+    assert not on_disk(store, marker)
+
+
+def legacy_store_with_a_stale_copy(path, marker):
+    """A version-1 file: rows written without secure_delete, one already purged."""
+    store = FeedbackStore(path, timeout=0.2, queue_size=10, retention_days=0)
+    plain = sqlite3.connect
+    store._connect = lambda: _plain_connection(plain, path)
+    store.insert_query(query("before"))
+    store.insert_query(query("target", question=marker))
+    store.insert_query(query("after"))
+    finalize_grown(store, "target")
+    store.purge_query("target")
+    store.close(grace=WAIT)
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version={fs._UNSCRUBBED_SCHEMA_VERSION}")
+    conn.commit()
+    conn.close()
+
+
+def _plain_connection(connect, path):
+    conn = connect(path, timeout=0.2)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    # Explicit: some SQLite builds (e.g. Debian/Ubuntu's) default secure_delete to on.
+    conn.execute("PRAGMA secure_delete=OFF")
+    return conn
+
+
+def user_version(path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_opening_a_version_1_store_removes_earlier_row_copies_once(make_store, tmp_path):
+    marker = "UNIQUE-MARKER-legacy-scrub-0c5d"
+    path = tmp_path / "db" / "feedback.sqlite3"
+    path.parent.mkdir(mode=0o700)
+    legacy_store_with_a_stale_copy(path, marker)
+    assert any(marker.encode() in p.read_bytes() for p in path.parent.glob(path.name + "*"))
+
+    store = make_store(path=path)
+    assert user_version(path) == fs.SCHEMA_VERSION
+    assert not on_disk(store, marker)
+    assert store.get_query("before") is not None and store.get_query("after") is not None
+
+
+def test_a_blocked_scrub_is_retried_on_the_next_open(make_store, tmp_path, caplog):
+    marker = "UNIQUE-MARKER-legacy-retry-6e1a"
+    path = tmp_path / "db" / "feedback.sqlite3"
+    path.parent.mkdir(mode=0o700)
+    legacy_store_with_a_stale_copy(path, marker)
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")  # another process holds the write lock
+    try:
+        with caplog.at_level("WARNING", logger=fs.logger.name):
+            store = FeedbackStore(path, timeout=0.2, queue_size=10, retention_days=0)
+            store.close(grace=WAIT)
+        assert "could not vacuum" in caplog.text
+        assert user_version(path) == fs._UNSCRUBBED_SCHEMA_VERSION
+    finally:
+        writer.rollback()
+        writer.close()
+    store = make_store(path=path)
+    assert user_version(path) == fs.SCHEMA_VERSION
+    assert not on_disk(store, marker)
+
+
+def test_purge_query_removes_the_query_and_its_feedback_but_keeps_cases(make_store):
+    marker = "UNIQUE-MARKER-purge-query-3e77"
+    store = make_store()
+    store.insert_query(query("q1", question=marker))
+    store.insert_query(query("q2"))
+    store.set_feedback("q1", "up", None)
+    add_case(store, query_id="q1")
+    assert store.purge_query("q1") == fs.DeleteResult(deleted=1, checkpointed=True)
+    assert store.get_query("q1") is None
+    assert store.get_query("q2") is not None
+    assert store._run(lambda conn: conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]) == 0
+    assert case(store)["status"] == CASE_ACTIVE
+    assert not on_disk(store, marker)
+    assert store.purge_query("nope") == fs.DeleteResult(deleted=0, checkpointed=True)
 
 
 # ----------------------------------------------------------------------

@@ -36,7 +36,9 @@ distractors is refused when the dataset is loaded.
 
 With `feedback.enabled: true` (`config/defaults.yaml`), the engine records each `/chat` and
 `/chat/stream` query and its outcome, and the chat UI lets users rate answers. To turn that
-into regression cases:
+into regression cases, use the steps below, or the **Curation** tab of the admin console
+(`/static/admin.html`), which runs the same rules through `/admin/curation/*` and needs auth
+with an admin token. Permanent `delete`, `purge` and `checkpoint` are CLI only.
 
 1. **Look at the signal**: `python -m eval.curate stats` (outcomes, thumbs-up rate,
    no-source, corrective-retrieval and verification-failure rates), then
@@ -57,7 +59,7 @@ into regression cases:
    original query. `retire` keeps the case in the store; `curate delete <case_id>` (or
    `delete --all-retired --yes`) removes the case's copy (exit 3 if the engine was reading the
    store: stop it and run `curate checkpoint`). Its source query keeps the same text until
-   retention removes it; see `datasets/README.md`.
+   retention removes it, or until `curate purge <query_id>` does; see `datasets/README.md`.
 4. **Export** one collection: `curate export --collection <name>`. Export refuses cases with
    unknown or mixed collection-embedding provenance unless you pass
    `--allow-unknown-provenance` / `--allow-mixed-provenance`.
