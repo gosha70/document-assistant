@@ -309,6 +309,9 @@ class FeedbackStore:
     def _scrub(self, conn: sqlite3.Connection) -> bool:
         """Rebuild a file written without secure_delete, so no earlier row copies remain."""
         try:
+            # VACUUM builds the new copy in a temporary database: keep it in memory, not as a
+            # plaintext file in the system temp directory.
+            conn.execute("PRAGMA temp_store=MEMORY")
             conn.execute("VACUUM")
         except sqlite3.OperationalError as e:
             logger.warning("feedback store: could not vacuum %s (%s); will retry on the next open", self._path, e)

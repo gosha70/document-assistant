@@ -438,6 +438,8 @@ def _plain_connection(connect, path):
     conn = connect(path, timeout=0.2)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # Explicit: some SQLite builds (e.g. Debian/Ubuntu's) default secure_delete to on.
+    conn.execute("PRAGMA secure_delete=OFF")
     return conn
 
 
