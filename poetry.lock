@@ -979,14 +979,14 @@ tileiras = ["nvidia-cuda-nvcc (==13.2.86.*) ; sys_platform == \"linux\" and (pla
 
 [[package]]
 name = "dash"
-version = "4.5.0"
+version = "4.5.2"
 description = "A Python framework for building reactive web-apps. Developed by Plotly."
 optional = false
-python-versions = ">=3.9"
+python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "dash-4.5.0-py3-none-any.whl", hash = "sha256:d50a0900c2ce9e5f43f484d6966acc3ecbddcfd54df727311e34a0b7d3da2129"},
-    {file = "dash-4.5.0.tar.gz", hash = "sha256:950964e22c21485edc50c36d5c139d95316d94b11348ea3e77f99acc2456b43d"},
+    {file = "dash-4.5.2-py3-none-any.whl", hash = "sha256:750be00b0e3c372288d7d1cd2fc5fb9bd9f0be2e7cbaedb6af1e6ff8ab2dc65c"},
+    {file = "dash-4.5.2.tar.gz", hash = "sha256:45315b145e51026ca6fdcf7026f0d118369ad73177b41430b1d7ebc01a283e2b"},
 ]
 
 [package.dependencies]
@@ -1006,8 +1006,8 @@ Werkzeug = "<3.2"
 [package.extras]
 ag-grid = ["dash-ag-grid"]
 async = ["flask[async]"]
-celery = ["celery[redis] (>=5.1.2,<5.7.0)", "kombu (<5.7.0)", "redis (>=3.5.3,<=8.1.0)"]
-ci = ["black (==22.3.0)", "flake8 (==7.3.0)", "flaky (==3.8.1)", "flask-talisman (==1.1.0)", "httpx", "ipython (<9.0.0)", "jupyterlab (<4.0.0)", "mimesis (<=11.1.0) ; python_version < \"3.10\"", "mimesis (<=22.2.0) ; python_version >= \"3.10\"", "mock (==5.2.0)", "msgspec", "mypy (==1.15.0) ; python_version >= \"3.12\"", "numpy (<=2.5.4)", "openpyxl", "orjson (>=3.10.11)", "pandas (>=1.4.0)", "pyarrow", "pylint (==3.0.3)", "pyright (==1.1.414) ; python_version >= \"3.7\"", "pytest-mock", "pytest-rerunfailures", "pytest-split", "pytest-sugar (==1.1.1)", "pytest-timeout", "pyzmq (>=26.0.0)", "xlrd (>=2.0.1)"]
+celery = ["celery[redis] (>=5.1.2,<5.8.0)", "kombu (<5.8.0)", "redis (>=3.5.3,<=8.1.0)"]
+ci = ["black (==22.3.0)", "flake8 (==7.3.0)", "flaky (==3.8.1)", "flask-talisman (==1.1.0)", "httpx", "ipython (<9.0.0)", "jupyterlab (<4.0.0)", "mimesis (<=22.2.0)", "mock (==5.2.0)", "msgspec", "mypy (==2.4.1)", "numpy (<=2.5.4)", "openpyxl", "orjson (>=3.10.11)", "pandas (>=1.4.0)", "pyarrow", "pylint (==4.0.9)", "pyright (==1.1.414)", "pytest-mock", "pytest-rerunfailures", "pytest-split", "pytest-sugar (==1.1.1)", "pytest-timeout", "pyzmq (>=26.0.0)", "xlrd (>=2.0.1)"]
 cloud = ["plotly-cloud"]
 compress = ["flask-compress"]
 dev = ["PyYAML (>=5.4.1)", "coloredlogs (>=15.0.1)", "fire (>=0.4.0)"]
@@ -1016,7 +1016,7 @@ fastapi = ["fastapi", "uvicorn[standard]"]
 quart = ["quart"]
 redis = ["msgspec", "redis (>=3.5.3,<=8.1.0)"]
 shared-storage = ["msgspec"]
-testing = ["beautifulsoup4 (>=4.8.2)", "cryptography", "dash_testing_stub (>=0.0.2)", "lxml (>=4.6.2)", "multiprocess (>=0.70.12)", "percy-python-selenium (>=1.0.0)", "psutil (>=5.8.0)", "pytest (>=6.0.2)", "requests[security] (>=2.21.0)", "selenium (>=4.11.0,<=4.51.0)", "waitress (>=1.4.4)"]
+testing = ["beautifulsoup4 (>=4.8.2)", "cryptography", "dash_testing_stub (>=0.0.2)", "lxml (>=4.6.2)", "multiprocess (>=0.70.12)", "percy-python-selenium (>=1.0.0)", "psutil (>=5.8.0)", "pytest (>=6.0.2)", "requests[security] (>=2.21.0)", "selenium (>=4.11.0,<=4.52.0)", "waitress (>=1.4.4)"]
 
 [[package]]
 name = "dash-bootstrap-components"
@@ -5733,14 +5733,14 @@ cli = ["click (>=5.0)"]
 
 [[package]]
 name = "python-multipart"
-version = "0.0.32"
+version = "0.0.34"
 description = "A streaming multipart parser for Python"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "python_multipart-0.0.32-py3-none-any.whl", hash = "sha256:ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23"},
-    {file = "python_multipart-0.0.32.tar.gz", hash = "sha256:be54b7f3fa167bb83e4fcd936b887b708f4e57fe75911c02aebf53efaf8d938e"},
+    {file = "python_multipart-0.0.34-py3-none-any.whl", hash = "sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91"},
+    {file = "python_multipart-0.0.34.tar.gz", hash = "sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a"},
 ]
 
 [[package]]
@@ -7274,14 +7274,14 @@ shellingham = ">=1.3.0"
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20260906"
+version = "6.0.12.20261206"
 description = "Typing stubs for PyYAML"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "types_pyyaml-6.0.12.20260906-py3-none-any.whl", hash = "sha256:bca893ff0d51df5c9053137d5d0e6ccd36e939a196356f1d5c16372422f5137b"},
-    {file = "types_pyyaml-6.0.12.20260906.tar.gz", hash = "sha256:f59c1cc05010b833d2d72287bbaa72610106b28d42d89a907313117faba85212"},
+    {file = "types_pyyaml-6.0.12.20261206-py3-none-any.whl", hash = "sha256:ff9edf01ca2e513a10bfee745e6be045dc4e835491ecb4b2c55b583bfc6675a6"},
+    {file = "types_pyyaml-6.0.12.20261206.tar.gz", hash = "sha256:1acf26554738b7149f32e6ee4337cbee0ac2223d385f8369fdfb0c2c6b70a44e"},
 ]
 
 [[package]]
