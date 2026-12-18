@@ -6,6 +6,7 @@ import time
 from langchain_core.documents import Document
 
 from src.config.settings import get_settings
+from src.rag.context_firewall import sanitize_document_text
 from src.rag.generation import load_prompt
 from src.utils.metrics import get_metrics_collector
 
@@ -44,7 +45,8 @@ class ChunkContextAugmenter:
 
     def _get_document_summary(self, full_text: str) -> str:
         """Extract the first N tokens of the document as a summary."""
-        return self._truncate_to_tokens(full_text, self._summary_tokens)
+        # Sanitize before truncating: a trigger phrase cut at the limit would not match the firewall.
+        return self._truncate_to_tokens(sanitize_document_text(full_text), self._summary_tokens)
 
     def augment(self, full_text: str, chunks: list[Document]) -> list[Document]:
         """Augment chunks with contextual descriptions.
@@ -66,7 +68,7 @@ class ChunkContextAugmenter:
             try:
                 formatted = self._prompt.format(
                     document_summary=document_summary,
-                    chunk_text=chunk.page_content,
+                    chunk_text=sanitize_document_text(chunk.page_content),
                 )
 
                 start = time.monotonic()
