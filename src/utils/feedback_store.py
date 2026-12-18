@@ -29,7 +29,8 @@ from src.config.settings import FeedbackSettings, get_settings
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+# 3: judgments table (issue #153), added by CREATE TABLE IF NOT EXISTS.
+SCHEMA_VERSION = 3
 # Written before every connection turned on secure_delete: earlier copies of rows can remain in
 # free space, so the first open at SCHEMA_VERSION vacuums the file once.
 _UNSCRUBBED_SCHEMA_VERSION = 1
@@ -130,6 +131,15 @@ CREATE TABLE IF NOT EXISTS eval_cases (
     note              TEXT,
     pending_rating    TEXT,
     pending_comment   TEXT
+);
+CREATE TABLE IF NOT EXISTS judgments (
+    query_id         TEXT PRIMARY KEY REFERENCES queries (query_id) ON DELETE CASCADE,
+    faithfulness     REAL NOT NULL,
+    answer_relevancy REAL NOT NULL,
+    judge_backend    TEXT,
+    judge_model      TEXT,
+    prompt_version   TEXT,
+    judged_at        TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS eval_cases_one_open_case_per_query
     ON eval_cases (query_id) WHERE status != 'retired';
@@ -513,6 +523,11 @@ class FeedbackStore:
                 f"FROM queries q {where}",  # nosec B608 - fixed clauses, bound values
                 params,
             ).fetchone()
+            judged = conn.execute(
+                "SELECT COUNT(*), AVG(j.faithfulness), AVG(j.answer_relevancy) "
+                f"FROM queries q JOIN judgments j USING (query_id) {where}",  # nosec B608 - fixed clauses
+                params,
+            ).fetchone()
             case_where = "WHERE collection_name = ?" if collection is not None else ""
             cases = dict(
                 conn.execute(
@@ -526,8 +541,73 @@ class FeedbackStore:
                 "corrective_triggered": signals[0],
                 "verification_failed": signals[1],
                 "verification_ran": signals[2],
+                "judged": judged[0],
+                "faithfulness_mean": judged[1],
+                "answer_relevancy_mean": judged[2],
                 "cases": cases,
             }
+
+        return self._run(read)
+
+    # ------------------------------------------------------------------ judgments (issue #153)
+
+    def queries_to_judge(
+        self, *, since: Optional[str], collection: Optional[str], rejudge: bool, limit: int
+    ) -> list[dict[str, Any]]:
+        """Answered queries with a stored answer, newest first; already judged ones only with ``rejudge``."""
+        clauses, params = self._query_filters(since, collection)
+        clauses += ["q.outcome = ?", "q.answer IS NOT NULL"]
+        params.append(OUTCOME_ANSWERED)
+        if not rejudge:
+            clauses.append("NOT EXISTS (SELECT 1 FROM judgments j WHERE j.query_id = q.query_id)")
+        sql = (
+            "SELECT q.query_id, q.question, q.answer, q.sources FROM queries q "
+            f"WHERE {' AND '.join(clauses)} ORDER BY q.created_at DESC LIMIT ?"  # nosec B608 - fixed clauses
+        )
+        params.append(limit)
+
+        def read(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = []
+            for r in conn.execute(sql, params):
+                row = dict(r)
+                row["sources"] = json.loads(row["sources"])
+                rows.append(row)
+            return rows
+
+        return self._run(read)
+
+    def count_answered_without_answer(self, *, since: Optional[str], collection: Optional[str]) -> int:
+        """Answered queries whose answer was not stored (``feedback.store_answer: false``): not judgeable."""
+        clauses, params = self._query_filters(since, collection)
+        clauses += ["q.outcome = ?", "q.answer IS NULL"]
+        params.append(OUTCOME_ANSWERED)
+        sql = f"SELECT COUNT(*) FROM queries q WHERE {' AND '.join(clauses)}"  # nosec B608 - fixed clauses
+        return self._run(lambda conn: conn.execute(sql, params).fetchone()[0])
+
+    def save_judgment(self, query_id: str, judgment: dict[str, Any]) -> None:
+        """Store (or replace) a query's judgment; removed with the query (purge, retention)."""
+        row = {
+            "query_id": query_id,
+            "faithfulness": judgment["faithfulness"],
+            "answer_relevancy": judgment["answer_relevancy"],
+            "judge_backend": judgment.get("judge_backend"),
+            "judge_model": judgment.get("judge_model"),
+            "prompt_version": judgment.get("prompt_version"),
+            "judged_at": utc_now(),
+        }
+        columns = ", ".join(row)
+        placeholders = ", ".join(f":{c}" for c in row)
+        updates = ", ".join(f"{c} = excluded.{c}" for c in row if c != "query_id")
+        sql = (
+            f"INSERT INTO judgments ({columns}) VALUES ({placeholders}) "  # nosec B608 - fixed column names
+            f"ON CONFLICT (query_id) DO UPDATE SET {updates}"
+        )
+        self._run(lambda conn: conn.execute(sql, row))
+
+    def get_judgment(self, query_id: str) -> Optional[dict[str, Any]]:
+        def read(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+            row = conn.execute("SELECT * FROM judgments WHERE query_id = ?", (query_id,)).fetchone()
+            return dict(row) if row else None
 
         return self._run(read)
 

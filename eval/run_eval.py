@@ -369,13 +369,53 @@ def run_generation_eval(
     samples: list[dict],
     retriever,
     generator,
+    judge_llm,
+    *,
+    max_samples: int,
+    judge_name: str,
 ) -> dict:
-    """Run generation (answer quality) eval. Placeholder — returns structure only."""
-    logger.warning("Generation eval not yet implemented; returning placeholders")
+    """Answer quality (issue #153): generate an answer per sample, then grade it with the judge rubric.
+
+    Negative samples are skipped (their contexts are distractors, so no answer is expected to be
+    faithful to them), and at most ``max_samples`` (``judge.max_per_run``) are generated and graded:
+    each costs two LLM calls. Scores are means of the normalised 1-5 rubric scores, in [0, 1].
+    """
+    from src.rag.judge import judge_answer, judge_prompt_version
+
+    positives = [s for s in samples if s.get("type") != "negative"]
+    chosen = positives[:max_samples]
+    if len(positives) > len(chosen):
+        logger.warning(f"Generation eval graded {len(chosen)} of {len(positives)} samples (judge.max_per_run)")
+    faithfulness: list[float] = []
+    relevancy: list[float] = []
+    unparsed = failed = 0
+    for sample in chosen:
+        question = sample["question"]
+        try:
+            docs = retriever.retrieve(question)
+            answer = generator.generate(question, docs)["answer"]
+            judgment = judge_answer(question, answer, [doc.page_content for doc in docs], judge_llm)
+        except Exception as e:  # one failed call must not discard the run (and its retrieval metrics)
+            logger.warning(f"Generation eval failed for one sample ({type(e).__name__}: {e})")
+            failed += 1
+            continue
+        if judgment is None:
+            unparsed += 1
+            continue
+        faithfulness.append(judgment.faithfulness)
+        relevancy.append(judgment.answer_relevancy)
     return {
-        "faithfulness": None,
-        "answer_relevancy": None,
+        "faithfulness": sum(faithfulness) / len(faithfulness) if faithfulness else None,
+        "answer_relevancy": sum(relevancy) / len(relevancy) if relevancy else None,
         "num_samples": len(samples),
+        "judged": len(faithfulness),
+        "unparsed": unparsed,
+        "failed": failed,
+        "skipped_negative": len(samples) - len(positives),
+        "skipped_over_cap": len(positives) - len(chosen),
+        "max_per_run": max_samples,
+        "judge": judge_name,
+        "judge_prompt_version": judge_prompt_version(),
     }
 
 
@@ -461,7 +501,8 @@ def main():
     parser.add_argument(
         "--include-generation",
         action="store_true",
-        help="Include generation metrics (not yet implemented; omitted by default)",
+        help="Also generate answers and grade them with the LLM judge (faithfulness, answer relevancy); "
+        "at most judge.max_per_run samples, two LLM calls each",
     )
     parser.add_argument(
         "--results-dir",
@@ -605,7 +646,26 @@ def main():
     )
 
     if args.include_generation:
-        results["generation"] = run_generation_eval(samples, retriever, generator=None)
+        from src.config.settings import get_settings
+        from src.rag.generation import QA_PROMPT_NAME, Generator
+
+        settings = get_settings()
+        llm = _create_llm(settings)
+        generator = Generator(llm=llm, system_prompt=settings.system_prompt, prompt_name=QA_PROMPT_NAME)
+        logger.info(f"Running generation eval (at most {settings.judge.max_per_run} samples, 2 LLM calls each)...")
+        results["generation"] = run_generation_eval(
+            samples,
+            retriever,
+            generator,
+            llm,
+            max_samples=settings.judge.max_per_run,
+            judge_name=f"{settings.llm.backend}/{settings.llm.model or 'default'}",
+        )
+        generation = results["generation"]
+        logger.info(
+            f"Generation: faithfulness={generation['faithfulness']} answer_relevancy={generation['answer_relevancy']} "
+            f"(judged {generation['judged']}, unparsed {generation['unparsed']}, failed {generation['failed']})"
+        )
 
     gate_lines: list[str] = []
     if args.check_thresholds:
