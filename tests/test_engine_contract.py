@@ -125,8 +125,8 @@ def recorded(client):
     orchestrator = RecordingOrchestrator()
     factory_calls = []
 
-    def fake_get_orchestrator(collection_name, template_type, use_history, top_k):
-        factory_calls.append({"use_history": use_history, "top_k": top_k})
+    def fake_get_orchestrator(collection_name, template_type, use_history, top_k, document_id):
+        factory_calls.append({"use_history": use_history, "top_k": top_k, "document_id": document_id})
         return orchestrator
 
     with patch("src.api.routes.chat.get_orchestrator", side_effect=fake_get_orchestrator):
@@ -154,7 +154,7 @@ def test_history_table(recorded, route, use_history, history, expected_variant, 
         body["history"] = history
 
     assert client.post(route, json=body).status_code == 200
-    assert factory_calls == [{"use_history": expected_variant, "top_k": None}]
+    assert factory_calls == [{"use_history": expected_variant, "top_k": None, "document_id": None}]
     assert orchestrator.calls[0]["history"] == expected_history
 
 
@@ -208,6 +208,31 @@ def test_top_k_above_the_cap_keeps_its_detail(client):
     max_top_k = get_settings().retrieval.max_top_k
     resp = client.post("/chat", json={"question": QUESTION, "top_k": max_top_k + 1})
     assert resp.json() == {"detail": f"top_k must be at most {max_top_k}", "code": contract.CODE_INVALID_REQUEST}
+
+
+# ----------------------------------------------------------------------
+# document_id (specs/document-filter)
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ["/chat", "/chat/stream"])
+def test_document_id_reaches_the_search(client, backend, route):
+    assert client.post(route, json={"question": QUESTION, "document_id": "alpha.txt"}).status_code == 200
+    assert backend.hybrid_search.call_args.kwargs["source"] == "alpha.txt"
+
+
+@pytest.mark.parametrize("route", ["/chat", "/chat/stream"])
+def test_without_document_id_the_whole_collection_is_searched(client, backend, route):
+    assert client.post(route, json={"question": QUESTION}).status_code == 200
+    assert backend.hybrid_search.call_args.kwargs["source"] is None
+
+
+@pytest.mark.parametrize("document_id", ["", "   "])
+def test_blank_document_id_is_rejected(client, backend, document_id):
+    resp = client.post("/chat", json={"question": QUESTION, "document_id": document_id})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == contract.CODE_INVALID_REQUEST
+    backend.hybrid_search.assert_not_called()
 
 
 # ----------------------------------------------------------------------
@@ -539,7 +564,7 @@ def test_adapters_hand_out_guarded_embeddings():
 def test_request_without_new_fields_is_unchanged(recorded):
     client, factory_calls, orchestrator = recorded
     assert client.post("/chat", json={"question": QUESTION}).status_code == 200
-    assert factory_calls == [{"use_history": False, "top_k": None}]
+    assert factory_calls == [{"use_history": False, "top_k": None, "document_id": None}]
     assert orchestrator.calls == [{"history": "", "score_sources": False, "min_score": None}]
 
 

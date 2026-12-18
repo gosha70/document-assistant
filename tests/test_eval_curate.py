@@ -55,6 +55,7 @@ def add_query(
     history_used=False,
     provenance=OBSERVED,
     created_at=None,
+    document_id=None,
 ):
     store.insert_query(
         {
@@ -71,7 +72,7 @@ def add_query(
             if outcome == OUTCOME_ANSWERED
             else [],
             "pipeline": {},
-            "provenance": {"collection_embedding": provenance},
+            "provenance": {"collection_embedding": provenance, "document_id": document_id},
         }
     )
     if rating:
@@ -193,6 +194,13 @@ def test_history_questions_need_a_standalone_rewrite(store, db, capsys):
         "question q1",
         True,
     )
+
+
+def test_questions_limited_to_a_document_need_a_standalone_rewrite(store, db, capsys):
+    add_query(store, "q1", rating="up", document_id="notes.txt")
+    assert "--question" in refused(db, capsys, "promote", "q1")
+    assert run(db, "promote", "q1", "--question", "What do the course notes say about alpha?") == 0
+    assert only_case(store)["question"] == "What do the course notes say about alpha?"
 
 
 def test_second_promotion_points_to_review(store, db, capsys):

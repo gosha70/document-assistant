@@ -458,11 +458,21 @@ class QdrantBackend(VectorStoreBackend):
             metadata=metadata,
         )
 
+    @staticmethod
+    def _source_filter(source: Optional[str]):
+        """Qdrant filter for one document's chunks; None means no filter."""
+        if source is None:
+            return None
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        return Filter(must=[FieldCondition(key="metadata.source", match=MatchValue(value=source))])
+
     def search(
         self,
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._client.collection_exists(collection_name):
             return []
@@ -481,6 +491,7 @@ class QdrantBackend(VectorStoreBackend):
             collection_name=collection_name,
             query=query_vector,
             using="dense" if fmt == "named" else None,
+            query_filter=self._source_filter(source),
             limit=k + 2,  # extra to account for sentinel filtering
             with_payload=True,
         )
@@ -499,6 +510,7 @@ class QdrantBackend(VectorStoreBackend):
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._client.collection_exists(collection_name):
             return []
@@ -507,7 +519,7 @@ class QdrantBackend(VectorStoreBackend):
         fmt = self._collection_vector_format.get(collection_name, "single")
 
         if not self._hybrid_enabled or fmt != "named":
-            return self.search(query, collection_name, k)
+            return self.search(query, collection_name, k, source)
 
         from qdrant_client.models import Prefetch, Fusion, FusionQuery
         from qdrant_client.models import SparseVector as QdrantSparseVector
@@ -519,6 +531,7 @@ class QdrantBackend(VectorStoreBackend):
             query_vector = self._embedding.embed_query(query)
         encoder = self._get_token_encoder(collection_name)
         sparse_vec = encoder.encode_query_tf(query)
+        source_filter = self._source_filter(source)
 
         try:
             results = self._client.query_points(
@@ -528,6 +541,7 @@ class QdrantBackend(VectorStoreBackend):
                         query=query_vector,
                         using="dense",
                         limit=k * 2,
+                        filter=source_filter,
                     ),
                     Prefetch(
                         query=QdrantSparseVector(
@@ -536,6 +550,7 @@ class QdrantBackend(VectorStoreBackend):
                         ),
                         using="sparse",
                         limit=k * 2,
+                        filter=source_filter,
                     ),
                 ],
                 query=FusionQuery(fusion=Fusion.RRF),
@@ -544,7 +559,7 @@ class QdrantBackend(VectorStoreBackend):
             )
         except Exception as e:
             logger.warning(f"Qdrant hybrid query failed, falling back to dense: {e}")
-            return self.search(query, collection_name, k)
+            return self.search(query, collection_name, k, source)
 
         documents = []
         for point in results.points:
@@ -560,6 +575,7 @@ class QdrantBackend(VectorStoreBackend):
         embedding: list[float],
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._client.collection_exists(collection_name):
             return []
@@ -571,6 +587,7 @@ class QdrantBackend(VectorStoreBackend):
             collection_name=collection_name,
             query=embedding,
             using="dense" if fmt == "named" else None,
+            query_filter=self._source_filter(source),
             limit=k + 2,
             with_payload=True,
         )
@@ -590,6 +607,7 @@ class QdrantBackend(VectorStoreBackend):
         query_text: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._client.collection_exists(collection_name):
             return []
@@ -598,13 +616,14 @@ class QdrantBackend(VectorStoreBackend):
         fmt = self._collection_vector_format.get(collection_name, "single")
 
         if not self._hybrid_enabled or fmt != "named":
-            return self.search_by_vector(dense_embedding, collection_name, k)
+            return self.search_by_vector(dense_embedding, collection_name, k, source)
 
         from qdrant_client.models import Prefetch, Fusion, FusionQuery
         from qdrant_client.models import SparseVector as QdrantSparseVector
 
         encoder = self._get_token_encoder(collection_name)
         sparse_vec = encoder.encode_query_tf(query_text)
+        source_filter = self._source_filter(source)
 
         try:
             results = self._client.query_points(
@@ -614,6 +633,7 @@ class QdrantBackend(VectorStoreBackend):
                         query=dense_embedding,
                         using="dense",
                         limit=k * 2,
+                        filter=source_filter,
                     ),
                     Prefetch(
                         query=QdrantSparseVector(
@@ -622,6 +642,7 @@ class QdrantBackend(VectorStoreBackend):
                         ),
                         using="sparse",
                         limit=k * 2,
+                        filter=source_filter,
                     ),
                 ],
                 query=FusionQuery(fusion=Fusion.RRF),
@@ -630,7 +651,7 @@ class QdrantBackend(VectorStoreBackend):
             )
         except Exception as e:
             logger.warning(f"Qdrant hybrid_search_by_vector failed, falling back to dense: {e}")
-            return self.search_by_vector(dense_embedding, collection_name, k)
+            return self.search_by_vector(dense_embedding, collection_name, k, source)
 
         documents = []
         for point in results.points:
@@ -677,8 +698,6 @@ class QdrantBackend(VectorStoreBackend):
 
     def find_by_source(self, source_name: str, collection_name: str) -> list[str]:
         """Return document IDs whose 'source' metadata matches the given filename."""
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
-
         if not self._client.collection_exists(collection_name):
             return []
 
@@ -687,11 +706,7 @@ class QdrantBackend(VectorStoreBackend):
         while True:
             results = self._client.scroll(
                 collection_name=collection_name,
-                scroll_filter=Filter(
-                    must=[
-                        FieldCondition(key="metadata.source", match=MatchValue(value=source_name)),
-                    ]
-                ),
+                scroll_filter=self._source_filter(source_name),
                 limit=100,
                 offset=offset,
                 with_payload=False,

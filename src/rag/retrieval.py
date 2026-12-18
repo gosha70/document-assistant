@@ -26,7 +26,10 @@ def deduplicate_docs(docs: list[Document]) -> list[Document]:
 
 
 class Retriever:
-    """Retrieves documents from a vector store, optionally reranking results."""
+    """Retrieves documents from a vector store, optionally reranking results.
+
+    ``source`` limits every retrieval to the document with that file name.
+    """
 
     def __init__(
         self,
@@ -36,6 +39,7 @@ class Retriever:
         initial_k: int = 20,
         final_k: int = 5,
         use_hybrid: bool = True,
+        source: str | None = None,
     ):
         self._backend = backend
         self._collection_name = collection_name
@@ -43,6 +47,7 @@ class Retriever:
         self._initial_k = initial_k
         self._final_k = final_k
         self._use_hybrid = use_hybrid
+        self._source = source
 
     def retrieve(self, query: str) -> list[Document]:
         if self._use_hybrid:
@@ -50,12 +55,14 @@ class Retriever:
                 query=query,
                 collection_name=self._collection_name,
                 k=self._initial_k,
+                source=self._source,
             )
         else:
             docs = self._backend.search(
                 query=query,
                 collection_name=self._collection_name,
                 k=self._initial_k,
+                source=self._source,
             )
 
         logger.info(f"Retrieved {len(docs)} candidates for query")
@@ -87,12 +94,14 @@ class Retriever:
                 query_text=query_text,
                 collection_name=self._collection_name,
                 k=self._initial_k,
+                source=self._source,
             )
         else:
             docs = self._backend.search_by_vector(
                 embedding=dense_embedding,
                 collection_name=self._collection_name,
                 k=self._initial_k,
+                source=self._source,
             )
 
         logger.info(f"Retrieved {len(docs)} candidates via pre-computed vector")

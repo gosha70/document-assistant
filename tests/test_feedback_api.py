@@ -149,6 +149,12 @@ def test_requests_rejected_before_the_query_runs_are_not_recorded(feedback_enabl
     assert rows(get_feedback_store()) == []
 
 
+@pytest.mark.parametrize("extra, recorded", [({"document_id": "alpha.txt"}, "alpha.txt"), ({}, None)])
+def test_document_id_is_recorded(feedback_enabled, client, extra, recorded):
+    data = client.post("/chat", json={"question": QUESTION, **extra}).json()
+    assert get_feedback_store().get_query(data["query_id"])["provenance"]["document_id"] == recorded
+
+
 def test_history_is_recorded_when_used(feedback_enabled, client):
     history = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "reply"}]
     data = client.post("/chat", json={"question": QUESTION, "history": history}).json()

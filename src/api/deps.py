@@ -69,7 +69,9 @@ def set_embedding(embedding: EmbeddingAdapter) -> None:
     _embedding = embedding
 
 
-def get_retriever(collection_name: Optional[str] = None, k: Optional[int] = None) -> Retriever:
+def get_retriever(
+    collection_name: Optional[str] = None, k: Optional[int] = None, document_id: Optional[str] = None
+) -> Retriever:
     settings = get_settings()
     collection = collection_name or settings.vectorstore.collection_name
     reranker = _reranker or NoOpReranker()
@@ -81,6 +83,7 @@ def get_retriever(collection_name: Optional[str] = None, k: Optional[int] = None
         initial_k=max(20, final_k),
         final_k=final_k,
         use_hybrid=settings.vectorstore.hybrid.enabled,
+        source=document_id,
     )
 
 
@@ -102,13 +105,14 @@ def get_orchestrator(
     template_type: str = "generic",
     use_history: bool = False,
     top_k: Optional[int] = None,
+    document_id: Optional[str] = None,
 ) -> QueryOrchestrator:
     if _llm is None:
         raise RuntimeError("LLM not initialised. Call set_llm() at startup.")
     if _embedding is None:
         raise RuntimeError("Embedding not initialised. Call set_embedding() at startup.")
     settings = get_settings()
-    retriever = get_retriever(collection_name, k=top_k)
+    retriever = get_retriever(collection_name, k=top_k, document_id=document_id)
     generator = get_generator(template_type, use_history)
     return QueryOrchestrator(
         retriever=retriever,
