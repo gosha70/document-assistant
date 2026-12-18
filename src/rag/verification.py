@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain_core.documents import Document
 
+from src.rag.context_firewall import sanitize_document_text
 from src.rag.generation import load_prompt
 from src.config.settings import get_settings
 from src.utils.metrics import get_metrics_collector
@@ -25,7 +26,10 @@ def verify_answer(
     Returns {"verified": bool, "unsupported_claims": list[str], "revised_answer": str | None}.
     On parse failure, returns verified=True (pass-through).
     """
-    source_text = "\n\n".join(f"[Source {i+1}]: {doc.page_content[:500]}" for i, doc in enumerate(sources))
+    # Sanitize before truncating: a trigger phrase cut at the limit would not match the firewall.
+    source_text = "\n\n".join(
+        f"[Source {i+1}]: {sanitize_document_text(doc.page_content)[:500]}" for i, doc in enumerate(sources)
+    )
 
     prompt = load_prompt("verification")
     formatted = prompt.format(answer=answer, sources=source_text, question=query)
