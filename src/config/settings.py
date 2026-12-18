@@ -167,6 +167,10 @@ class FeedbackSettings(BaseModel):
     curation_list_max: int = Field(ge=1)
 
 
+class JudgeSettings(BaseModel):
+    max_per_run: int = Field(ge=1)
+
+
 class AppSettings(BaseModel):
     name: str
     host: str
@@ -201,6 +205,7 @@ class Settings(BaseModel):
     alerting: AlertingSettings
     reporting: ReportingSettings
     feedback: FeedbackSettings
+    judge: JudgeSettings
     system_prompt: str
     query_pipeline: QueryPipelineSettings = QueryPipelineSettings()
 

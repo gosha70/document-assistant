@@ -1677,6 +1677,8 @@
     rows.push(['Up / down', (ratings.up || 0) + ' / ' + (ratings.down || 0) + ' (thumbs-up rate ' + pct(ratings.up || 0, rated) + ')']);
     rows.push(['Corrective retrieval', s.corrective_triggered + ' (' + pct(s.corrective_triggered, total) + ')']);
     rows.push(['Verification failed', s.verification_failed + ' of ' + s.verification_ran + ' verified (' + pct(s.verification_failed, s.verification_ran) + ')']);
+    var mean = function (v) { return v == null ? 'n/a' : v.toFixed(2); };
+    rows.push(['Judged (python -m eval.curate judge)', (s.judged || 0) + ' (faithfulness ' + mean(s.faithfulness_mean) + ', answer relevancy ' + mean(s.answer_relevancy_mean) + ')']);
     rows.push(['Eval cases', 'active ' + (cases.active || 0) + ', needs_review ' + (cases.needs_review || 0) + ', retired ' + (cases.retired || 0)]);
     curStats.innerHTML = buildMetricRows(rows);
   }
