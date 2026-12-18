@@ -15,6 +15,7 @@ Usage:
     poetry run python -m eval.curate review <case_id> (--accept | --retire | relabel options)
     poetry run python -m eval.curate retire <case_id> [--note TEXT]
     poetry run python -m eval.curate delete <case_id> | delete --all-retired --yes
+    poetry run python -m eval.curate judge [--limit N] [--collection C] [--since DAYS] [--rejudge] [--yes]
     poetry run python -m eval.curate checkpoint
     poetry run python -m eval.curate export --collection C [--out PATH]
 """
@@ -139,6 +140,10 @@ def cmd_stats(store: FeedbackStore, args: argparse.Namespace) -> None:
         f"Verification failed: {s['verification_failed']} of {s['verification_ran']} verified "
         f"({rate(s['verification_failed'], s['verification_ran'])})"
     )
+    print(
+        f"Judged: {s['judged']} (faithfulness mean {score(s['faithfulness_mean'])}, "
+        f"answer relevancy mean {score(s['answer_relevancy_mean'])})"
+    )
     print("Eval cases: " + ", ".join(f"{status} {cases.get(status, 0)}" for status in CASE_STATUSES))
 
 
@@ -258,6 +263,46 @@ def cmd_purge(store: FeedbackStore, args: argparse.Namespace) -> None:
         raise Incomplete(CONTENT_MAY_REMAIN)
 
 
+def make_llm(settings: Any) -> Any:
+    """The LLM configured under ``llm`` (imported lazily: only ``judge`` needs it)."""
+    from eval.run_eval import _create_llm
+
+    return _create_llm(settings)
+
+
+def score(value: Optional[float]) -> str:
+    return f"{value:.2f}" if value is not None else "n/a"
+
+
+def cmd_judge(store: FeedbackStore, args: argparse.Namespace) -> None:
+    """Grade captured answers with the configured LLM, on demand and capped (issue #153)."""
+    settings = get_settings()
+    cap = settings.judge.max_per_run
+    plan = curation.judge_plan(
+        store,
+        since_days=args.since,
+        collection=args.collection,
+        rejudge=args.rejudge,
+        limit=args.limit if args.limit is not None else cap,
+        cap=cap,
+    )
+    llm_name = f"{settings.llm.backend} / {settings.llm.model or 'default model'}"
+    print(f"{len(plan.candidates)} answer(s) to grade with {llm_name} (judge.max_per_run {cap})")
+    if plan.without_answer:
+        print(f"{plan.without_answer} answered query(ies) have no stored answer (feedback.store_answer) and are skipped")
+    if not plan.candidates:
+        return
+    if not args.yes:
+        raise Refusal("add --yes to grade them: each grade is one call to the configured LLM")
+    run = curation.judge_queries(
+        store, make_llm(settings), plan.candidates, backend=settings.llm.backend, model=settings.llm.model
+    )
+    print(
+        f"Judged {run.judged}, unparsed {run.unparsed}, failed {run.failed}: faithfulness mean {score(run.faithfulness_mean)}, "
+        f"answer relevancy mean {score(run.answer_relevancy_mean)}"
+    )
+
+
 def cmd_checkpoint(store: FeedbackStore, args: argparse.Namespace) -> None:
     """Finish what an interrupted delete could not: flush and truncate the write-ahead log."""
     if not store.checkpoint():
@@ -371,6 +416,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("purge", help="permanently remove a captured query and its feedback (before retention)")
     p.add_argument("query_id")
 
+    p = sub.add_parser("judge", help="grade captured answers with the configured LLM (capped; needs --yes)")
+    p.add_argument("--limit", type=int, help="at most this many (default and maximum: judge.max_per_run)")
+    p.add_argument("--collection")
+    p.add_argument("--since", type=int, metavar="DAYS")
+    p.add_argument("--rejudge", action="store_true", help="grade again answers that already have scores")
+    p.add_argument("--yes", action="store_true", help="call the LLM (without it, only report what would be graded)")
+
     sub.add_parser("checkpoint", help="flush the write-ahead log (after a delete or purge that reported exit 3)")
 
     p = sub.add_parser("export", help="write a collection's active cases as an eval dataset")
@@ -392,6 +444,7 @@ COMMANDS = {
     "retire": cmd_retire,
     "delete": cmd_delete,
     "purge": cmd_purge,
+    "judge": cmd_judge,
     "checkpoint": cmd_checkpoint,
     "export": cmd_export,
 }

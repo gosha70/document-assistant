@@ -69,5 +69,27 @@ with an admin token. Permanent `delete`, `purge` and `checkpoint` are CLI only.
    it builds an ephemeral collection from the dataset's own contexts, in a temporary
    directory that is removed after the run.
 
+### Answer quality (LLM judge)
+
+Grading runs only when you ask for it, never on live requests, and uses the LLM configured
+under `llm` (with a paid API, every grade is a billed call). `judge.max_per_run`
+(`config/defaults.yaml`, default 50) caps the answers one run grades.
+
+- `python -m eval.curate judge [--limit N] [--collection C] [--since DAYS] [--rejudge]` reports
+  how many captured answers it would grade and with which model, and exits 1. Add `--yes` to
+  grade them: the newest answered queries first, each scored 1-5 for **faithfulness** (claims
+  supported by the stored source excerpts) and **answer relevancy** with the rubric
+  `prompts/judge.yaml`, reported in [0, 1]. A reply that is not a valid score is counted as
+  unparsed, never guessed. Queries without a stored answer (`feedback.store_answer: false`) are
+  skipped. Scores are kept with their query (purge and retention remove them) and appear in
+  `curate stats` and the admin console's Curation tab.
+- `python -m eval.run_eval --include-generation` generates an answer for each non-negative
+  sample (at most `judge.max_per_run`, two LLM calls each) and grades it against the retrieved
+  passages; the results file carries `generation.faithfulness`, `generation.answer_relevancy`
+  and the counts.
+- The judge sees excerpts (`feedback.excerpt_chars`), not whole chunks, and its quality depends
+  on the model: a small local model such as `llama3.2` is lenient on unsupported claims, while
+  `gpt-oss:20b` scored a contradicting answer 0 in the same check.
+
 Re-review the cases of a collection after re-ingesting it: passages that changed no longer
 match their frozen contexts, and live-collection recall drops.
