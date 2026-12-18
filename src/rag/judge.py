@@ -17,6 +17,7 @@ from typing import Any, Optional, Sequence
 import yaml
 
 from src.config.settings import get_settings
+from src.rag.context_firewall import sanitize_document_text
 from src.rag.generation import _PROMPTS_DIR, load_prompt
 from src.utils.metrics import get_metrics_collector
 
@@ -42,7 +43,12 @@ def judge_prompt_version() -> Optional[str]:
 
 
 def format_sources(sources: Sequence[str]) -> str:
-    return "\n\n".join(f"[Source {i}]: {text}" for i, text in enumerate(sources, 1)) or "(no sources)"
+    """Retrieved text goes through the context firewall, as for generation: a passage must not
+    be able to instruct the judge (e.g. to score itself 5)."""
+    return (
+        "\n\n".join(f"[Source {i}]: {sanitize_document_text(text)}" for i, text in enumerate(sources, 1))
+        or "(no sources)"
+    )
 
 
 def normalise(score: Any) -> Optional[float]:
@@ -52,12 +58,22 @@ def normalise(score: Any) -> Optional[float]:
     return (score - SCORE_MIN) / (SCORE_MAX - SCORE_MIN)
 
 
+def first_json_object(text: str) -> Any:
+    """The first JSON object in a reply: models often wrap it in a ```json fence or add a preamble."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            parsed, _ = decoder.raw_decode(text, start)
+            return parsed
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+    return None
+
+
 def parse_judgment(text: str) -> Optional[Judgment]:
-    """The judge's JSON reply as a Judgment; None when it is not valid (never guessed)."""
-    try:
-        parsed = json.loads(text.strip())
-    except json.JSONDecodeError:
-        return None
+    """The judge's scores as a Judgment; None when the reply holds no valid score object (never guessed)."""
+    parsed = first_json_object(text)
     if not isinstance(parsed, dict):
         return None
     scores = [normalise(parsed.get(dimension)) for dimension in DIMENSIONS]

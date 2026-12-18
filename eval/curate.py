@@ -298,7 +298,7 @@ def cmd_judge(store: FeedbackStore, args: argparse.Namespace) -> None:
         store, make_llm(settings), plan.candidates, backend=settings.llm.backend, model=settings.llm.model
     )
     print(
-        f"Judged {run.judged}, unparsed {run.unparsed}: faithfulness mean {score(run.faithfulness_mean)}, "
+        f"Judged {run.judged}, unparsed {run.unparsed}, failed {run.failed}: faithfulness mean {score(run.faithfulness_mean)}, "
         f"answer relevancy mean {score(run.answer_relevancy_mean)}"
     )
 

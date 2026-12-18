@@ -388,12 +388,17 @@ def run_generation_eval(
         logger.warning(f"Generation eval graded {len(chosen)} of {len(positives)} samples (judge.max_per_run)")
     faithfulness: list[float] = []
     relevancy: list[float] = []
-    unparsed = 0
+    unparsed = failed = 0
     for sample in chosen:
         question = sample["question"]
-        docs = retriever.retrieve(question)
-        answer = generator.generate(question, docs)["answer"]
-        judgment = judge_answer(question, answer, [doc.page_content for doc in docs], judge_llm)
+        try:
+            docs = retriever.retrieve(question)
+            answer = generator.generate(question, docs)["answer"]
+            judgment = judge_answer(question, answer, [doc.page_content for doc in docs], judge_llm)
+        except Exception as e:  # one failed call must not discard the run (and its retrieval metrics)
+            logger.warning(f"Generation eval failed for one sample ({type(e).__name__}: {e})")
+            failed += 1
+            continue
         if judgment is None:
             unparsed += 1
             continue
@@ -405,6 +410,7 @@ def run_generation_eval(
         "num_samples": len(samples),
         "judged": len(faithfulness),
         "unparsed": unparsed,
+        "failed": failed,
         "skipped_negative": len(samples) - len(positives),
         "skipped_over_cap": len(positives) - len(chosen),
         "max_per_run": max_samples,
@@ -658,7 +664,7 @@ def main():
         generation = results["generation"]
         logger.info(
             f"Generation: faithfulness={generation['faithfulness']} answer_relevancy={generation['answer_relevancy']} "
-            f"(judged {generation['judged']}, unparsed {generation['unparsed']})"
+            f"(judged {generation['judged']}, unparsed {generation['unparsed']}, failed {generation['failed']})"
         )
 
     gate_lines: list[str] = []

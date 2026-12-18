@@ -9,6 +9,7 @@ labels its controls with the same names).
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import uuid
@@ -28,6 +29,8 @@ from src.utils.feedback_store import (
     FeedbackStore,
     utc_now,
 )
+
+logger = logging.getLogger(__name__)
 
 RATING_UP = "up"
 RATING_DOWN = "down"
@@ -462,6 +465,8 @@ class JudgePlan:
 class JudgeRun:
     judged: int
     unparsed: int
+    # The LLM call itself failed (timeout, rate limit, backend down); the run carries on.
+    failed: int
     faithfulness_mean: Optional[float]
     answer_relevancy_mean: Optional[float]
 
@@ -500,10 +505,15 @@ def judge_queries(
 
     version = judge_prompt_version()
     judged: list[Any] = []
-    unparsed = 0
+    unparsed = failed = 0
     for query in candidates:
         excerpts = [source.get("excerpt") or "" for source in query["sources"]]
-        judgment = judge_answer(query["question"], query["answer"], [e for e in excerpts if e], llm)
+        try:
+            judgment = judge_answer(query["question"], query["answer"], [e for e in excerpts if e], llm)
+        except Exception as e:  # any backend error on one answer: count it and grade the rest
+            logger.warning("Judge call failed for query %s (%s: %s)", query["query_id"], type(e).__name__, e)
+            failed += 1
+            continue
         if judgment is None:
             unparsed += 1
             continue
@@ -521,6 +531,7 @@ def judge_queries(
     return JudgeRun(
         judged=len(judged),
         unparsed=unparsed,
+        failed=failed,
         faithfulness_mean=sum(j.faithfulness for j in judged) / len(judged) if judged else None,
         answer_relevancy_mean=sum(j.answer_relevancy for j in judged) / len(judged) if judged else None,
     )
