@@ -4,7 +4,12 @@ from langchain_core.documents import Document
 
 
 class VectorStoreBackend(ABC):
-    """Interface for vector store backends (Chroma, Qdrant, etc.)."""
+    """Interface for vector store backends (Chroma, Qdrant, etc.).
+
+    Every search method takes an optional ``source``: only chunks of the document with that
+    ``source`` metadata (its file name) are candidates. The filter is part of the search, never
+    applied to its results, so better matches in other documents cannot crowd the document out.
+    """
 
     @abstractmethod
     def store(self, documents: list[Document], collection_name: str) -> list[str]:
@@ -16,6 +21,7 @@ class VectorStoreBackend(ABC):
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         """Dense vector similarity search."""
 
@@ -25,6 +31,7 @@ class VectorStoreBackend(ABC):
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         """Combined dense + sparse search. Falls back to dense-only if not supported."""
 
@@ -33,6 +40,7 @@ class VectorStoreBackend(ABC):
         embedding: list[float],
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         """Dense-only search using a pre-computed embedding vector."""
         raise NotImplementedError("search_by_vector not implemented for this backend")
@@ -43,12 +51,13 @@ class VectorStoreBackend(ABC):
         query_text: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         """Hybrid search: dense uses pre-computed vector, sparse uses query_text.
 
         Falls back to search_by_vector if not overridden.
         """
-        return self.search_by_vector(embedding=dense_embedding, collection_name=collection_name, k=k)
+        return self.search_by_vector(embedding=dense_embedding, collection_name=collection_name, k=k, source=source)
 
     @abstractmethod
     def ping(self) -> None:

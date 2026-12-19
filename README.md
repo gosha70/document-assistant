@@ -369,6 +369,7 @@ The `/admin/curation/*` routes return captured user questions and answers. They 
 {
   "question": "What is the document about?",
   "collection_name": "my_docs",   // optional
+  "document_id": "report.pdf",    // optional: search only this document
   "use_history": false,
   "template_type": "generic"      // "generic" | "llama" | "mistral"
 }
@@ -394,6 +395,10 @@ The `/admin/curation/*` routes return captured user questions and answers. They 
   }
 }
 ```
+
+`document_id` is the document's file name, as `sources[].file` returns it, and also works on
+`/chat/stream`. Files with the same name in one collection count as one document. An unknown name
+gives the usual "No relevant documents found" answer.
 
 ### Ingest Request
 

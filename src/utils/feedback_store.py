@@ -37,6 +37,8 @@ _UNSCRUBBED_SCHEMA_VERSION = 1
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 
+# Key in a query's `provenance`: the document the search was limited to, or null.
+PROVENANCE_DOCUMENT_ID = "document_id"
 ENDPOINT_CHAT = "chat"
 ENDPOINT_CHAT_STREAM = "chat_stream"
 

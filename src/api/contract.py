@@ -7,7 +7,7 @@ OpenAPI schema of ``/chat``, ``/chat/stream``, ``/ingest``, ``/ready``, ``/statu
 
 from typing import Final
 
-ENGINE_CONTRACT_VERSION: Final = 3
+ENGINE_CONTRACT_VERSION: Final = 4
 
 # Routes covered by the contract: coded errors and the schema snapshot.
 CONTRACT_PATHS: Final = ("/chat", "/chat/stream", "/ingest", "/ready", "/status", "/feedback")

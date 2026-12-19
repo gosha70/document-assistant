@@ -48,7 +48,8 @@ with an admin token. Permanent `delete`, `purge` and `checkpoint` are CLI only.
      expected contexts (optionally only some of them).
    - 👎 answer: either `--context-file correct.txt` (the passage that should have been
      cited) or `--distractors` (the cited passages do not answer it; a negative case).
-   - Asked with chat history: add `--question "..."` with a self-contained rewrite.
+   - Asked with chat history, or limited to one document (`document_id`): add
+     `--question "..."` with a self-contained rewrite. Eval replays the question without either.
    - Not useful: `curate reject <query_id>`.
 3. **Re-review** when a user changes a rating on a promoted query: the case moves to
    `needs_review` and is left out of exports. `curate cases --status needs_review`, then

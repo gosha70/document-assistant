@@ -36,6 +36,7 @@ from src.rag.history import HISTORY_PROMPT_NAME, Turn
 from src.rag.vectorstore import VectorStoreBackend
 from src.utils.feedback_store import (
     OUTCOME_INCOMPLETE,
+    PROVENANCE_DOCUMENT_ID,
     FeedbackStore,
     utc_now,
 )
@@ -105,6 +106,7 @@ def build_provenance(
     collection: str,
     reranker_scores: bool,
     history_used: bool,
+    document_id: Optional[str],
 ) -> dict[str, Any]:
     """The engine's effective settings for this query plus the collection's observed provenance."""
     qp = settings.query_pipeline
@@ -124,6 +126,7 @@ def build_provenance(
         "hybrid": {"enabled": settings.vectorstore.hybrid.enabled, "rrf_k": settings.vectorstore.hybrid.rrf_k},
         "llm": {"backend": settings.llm.backend, "model": settings.llm.model},
         "prompts": prompts,
+        PROVENANCE_DOCUMENT_ID: document_id,
         "query_pipeline": {
             "decomposition": qp.decomposition_enabled,
             "hyde": qp.hyde_enabled,

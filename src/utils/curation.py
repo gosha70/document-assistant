@@ -26,6 +26,7 @@ from src.utils.feedback_store import (
     OUTCOME_ERROR,
     OUTCOME_INCOMPLETE,
     OUTCOME_NO_SOURCE,
+    PROVENANCE_DOCUMENT_ID,
     FeedbackStore,
     utc_now,
 )
@@ -256,6 +257,8 @@ def promote(
         )
     if query["history_used"] and not question:
         raise Refusal("this query was asked with chat history: pass --question with a self-contained rewrite")
+    if query["provenance"].get(PROVENANCE_DOCUMENT_ID) and not question:
+        raise Refusal("this query was limited to one document: pass --question with a question that stands alone")
     rating = (query["feedback"] or {}).get("rating")
     cited = [source.get("excerpt") or "" for source in query["sources"]]
     label = label_promotion(

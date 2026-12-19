@@ -120,6 +120,7 @@ def _prepare_checked(request: ChatRequest) -> _Prepared:
             request.template_type,
             use_history,
             request.top_k,
+            request.document_id,
         )
     except RuntimeError as e:
         raise EngineHTTPException(HTTPStatus.SERVICE_UNAVAILABLE, str(e), CODE_ENGINE_UNAVAILABLE) from e
@@ -151,7 +152,12 @@ def _start_capture(request: ChatRequest, prepared: _Prepared, endpoint: str) -> 
             history_used=history_used,
             turns=prepared.turns if history_used else [],
             provenance=build_provenance(
-                settings, get_vectorstore_backend(), collection, reranker_can_score(), history_used
+                settings,
+                get_vectorstore_backend(),
+                collection,
+                reranker_can_score(),
+                history_used,
+                request.document_id,
             ),
         )
         return QueryCapture(store, settings, context)

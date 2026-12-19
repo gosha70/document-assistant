@@ -381,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--distractors", action="store_true", help="the cited sources do not answer the question: make a negative case"
     )
-    p.add_argument("--question", help="self-contained rewrite (required when chat history was used)")
+    p.add_argument("--question", help="self-contained rewrite (required when chat history or document_id was used)")
     p.add_argument("--type", help=f"case type (default {DEFAULT_CASE_TYPE})")
     p.add_argument("--ground-truth")
     p.add_argument("--note")

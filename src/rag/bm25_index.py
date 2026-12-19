@@ -54,13 +54,17 @@ class BM25Index:
                 self._doc_texts.append(text)
         self._rebuild_model()
 
-    def search(self, query: str, k: int = 10) -> list[tuple[str, float]]:
-        """Return top-k (doc_id, score) pairs for the query."""
+    def search(self, query: str, k: int = 10, allowed_ids: Optional[set[str]] = None) -> list[tuple[str, float]]:
+        """Return top-k (doc_id, score) pairs for the query, among ``allowed_ids`` when given."""
         if not self._fitted or not self._doc_ids:
             return []
 
         scores = self._encoder.get_scores(query)
-        scored = list(zip(self._doc_ids, scores))
+        scored = [
+            (doc_id, score)
+            for doc_id, score in zip(self._doc_ids, scores)
+            if allowed_ids is None or doc_id in allowed_ids
+        ]
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:k]
 

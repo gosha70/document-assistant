@@ -330,11 +330,21 @@ class ChromaBackend(VectorStoreBackend):
 
         return ids
 
+    @staticmethod
+    def _source_filter(source: Optional[str]) -> Optional[dict]:
+        """Chroma ``where`` clause for one document's chunks; None means no filter."""
+        return None if source is None else {"source": source}
+
+    def _source_ids(self, source: Optional[str], collection_name: str) -> Optional[set[str]]:
+        """The chunk IDs BM25 may return (its index holds no metadata); None means no filter."""
+        return None if source is None else set(self.find_by_source(source, collection_name))
+
     def search(
         self,
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         try:
             self._client.get_collection(collection_name)
@@ -345,19 +355,20 @@ class ChromaBackend(VectorStoreBackend):
         provenance = self.get_embedding_provenance(collection_name)
         if provenance and provenance.get("embedding_strategy") == "late_chunking":
             query_vector = self._get_lc_query_embedding(provenance["model_name"], query)
-            return self.search_by_vector(query_vector, collection_name, k)
+            return self.search_by_vector(query_vector, collection_name, k, source)
 
         db = self._get_or_create(collection_name)
-        return db.similarity_search(query, k=k)
+        return db.similarity_search(query, k=k, filter=self._source_filter(source))
 
     def hybrid_search(
         self,
         query: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._hybrid_enabled:
-            return self.search(query, collection_name, k)
+            return self.search(query, collection_name, k, source)
 
         try:
             self._client.get_collection(collection_name)
@@ -376,6 +387,7 @@ class ChromaBackend(VectorStoreBackend):
         dense_raw = collection.query(
             query_embeddings=[query_embedding],
             n_results=k * 2,
+            where=self._source_filter(source),
             include=["documents", "metadatas"],
         )
 
@@ -391,7 +403,7 @@ class ChromaBackend(VectorStoreBackend):
 
         # BM25 search: k*2 candidates
         bm25 = self._get_bm25_index(collection_name)
-        bm25_hits = bm25.search(query, k=k * 2)
+        bm25_hits = bm25.search(query, k=k * 2, allowed_ids=self._source_ids(source, collection_name))
 
         if not bm25_hits:
             return dense_results[:k]
@@ -419,6 +431,7 @@ class ChromaBackend(VectorStoreBackend):
         embedding: list[float],
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         try:
             self._client.get_collection(collection_name)
@@ -430,6 +443,7 @@ class ChromaBackend(VectorStoreBackend):
         raw = collection.query(
             query_embeddings=[embedding],
             n_results=k,
+            where=self._source_filter(source),
             include=["documents", "metadatas"],
         )
 
@@ -450,9 +464,10 @@ class ChromaBackend(VectorStoreBackend):
         query_text: str,
         collection_name: str,
         k: int = 5,
+        source: Optional[str] = None,
     ) -> list[Document]:
         if not self._hybrid_enabled:
-            return self.search_by_vector(dense_embedding, collection_name, k)
+            return self.search_by_vector(dense_embedding, collection_name, k, source)
 
         try:
             self._client.get_collection(collection_name)
@@ -465,6 +480,7 @@ class ChromaBackend(VectorStoreBackend):
         dense_raw = collection.query(
             query_embeddings=[dense_embedding],
             n_results=k * 2,
+            where=self._source_filter(source),
             include=["documents", "metadatas"],
         )
 
@@ -480,7 +496,7 @@ class ChromaBackend(VectorStoreBackend):
 
         # BM25 search with original query text
         bm25 = self._get_bm25_index(collection_name)
-        bm25_hits = bm25.search(query_text, k=k * 2)
+        bm25_hits = bm25.search(query_text, k=k * 2, allowed_ids=self._source_ids(source, collection_name))
 
         if not bm25_hits:
             return dense_results[:k]

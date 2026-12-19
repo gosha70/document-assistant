@@ -32,6 +32,8 @@ class ChatRequest(BaseModel):
     min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     # Score every final source with the reranker (one extra pass when not already scored).
     score_sources: bool = False
+    # Search only this document: its file name, as citations return it in `file`.
+    document_id: Optional[str] = Field(default=None, pattern=r"\S")
 
 
 class ChatResponse(BaseModel):

@@ -1810,6 +1810,10 @@
     if (q.history_used) {
       box.appendChild(el('div', 'text-danger', 'Asked with chat history: promoting needs a self-contained question.'));
     }
+    var documentId = (q.provenance || {}).document_id;
+    if (documentId) {
+      box.appendChild(el('div', 'text-danger', 'Limited to the document ' + documentId + ': promoting needs a self-contained question.'));
+    }
     textBlock(box, 'Answer', q.answer);
     if (feedback.comment) textBlock(box, 'User comment', feedback.comment);
     box.appendChild(el('div', 'text-muted', 'Sources (numbers for "Sources to keep")'));
@@ -1828,7 +1832,7 @@
     }
     var form = el('div', 'cur-form');
     var sources = field(form, 'Sources to keep (--sources)', 'cur-p-sources', 'text', 'e.g. 1,3 (default: every cited excerpt)');
-    var question = field(form, 'Self-contained question (--question)', 'cur-p-question', 'text', q.history_used ? 'required: asked with history' : 'optional rewrite');
+    var question = field(form, 'Self-contained question (--question)', 'cur-p-question', 'text', q.history_used ? 'required: asked with history' : documentId ? 'required: limited to one document' : 'optional rewrite');
     var type = field(form, 'Type (--type)', 'cur-p-type', 'text', 'factual');
     var groundTruth = field(form, 'Ground truth (--ground-truth)', 'cur-p-gt', 'text', 'optional');
     var passages = field(form, 'Correct passage(s) (--context-file)', 'cur-p-passages', 'textarea',
