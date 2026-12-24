@@ -1080,14 +1080,14 @@ vision = ["Pillow (>=9.4.0)"]
 
 [[package]]
 name = "deepeval"
-version = "4.3.6"
+version = "4.3.7"
 description = "The LLM Evaluation Framework"
 optional = false
 python-versions = "<4.0,>=3.10"
 groups = ["eval"]
 files = [
-    {file = "deepeval-4.3.6-py3-none-any.whl", hash = "sha256:c73132777caac8662cbea86790d5e256008bab8900080545054deb69d3b5988b"},
-    {file = "deepeval-4.3.6.tar.gz", hash = "sha256:8c7e0835c5a9fe81e3368e841ab1a441afb72af8996f65189972caf0c6aa4666"},
+    {file = "deepeval-4.3.7-py3-none-any.whl", hash = "sha256:7d06af2c3ca832ed81409c95c5276c14f8b0d98781662863479cc655684152fa"},
+    {file = "deepeval-4.3.7.tar.gz", hash = "sha256:827fb0a3b8030f3c000ca65c2a3a770aa3a0d9397d534a937589d09db33cf398"},
 ]
 
 [package.dependencies]
